@@ -817,6 +817,7 @@ impl App {
             Field::new("Instalments", FieldKind::Count, f.as_ref().and_then(|f| f.months).map(|m| m.to_string()).unwrap_or_default()),
             Field::new("Owed by", FieldKind::Text, f.as_ref().map(|f| f.owed_by.clone()).unwrap_or_default()),
             Field::new("Share %", FieldKind::Percent, f.as_ref().and_then(|f| f.share).map(trim_float).unwrap_or_default()),
+            Field::new("Prepaid", FieldKind::Choice(vec!["no", "yes"]), if f.as_ref().is_some_and(|f| f.prepaid) { "yes" } else { "no" }),
         ];
         let title = format!("{card} · {} fixed charge", if index.is_some() { "edit" } else { "new" });
         self.open(title, fields, Submit::Fixed { card, index });
@@ -954,6 +955,7 @@ impl App {
                     months: f.get("Instalments").parse().ok(),
                     owed_by: text("Owed by"),
                     share: pct("Share %"),
+                    prepaid: f.get("Prepaid") == "yes",
                 };
                 self.change(|d| match index {
                     Some(i) => d.fixed[i] = item,

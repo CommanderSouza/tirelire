@@ -20,6 +20,7 @@ fn sample() -> Data {
         months: Some(3),
         owed_by: "Ana".into(),
         share: Some(50.0),
+        prepaid: false,
     });
     d.fixed.push(Fixed {
         card: "Blue".into(),
@@ -29,6 +30,7 @@ fn sample() -> Data {
         months: None,
         owed_by: String::new(),
         share: None,
+        prepaid: false,
     });
     let mut spend = Entry::new(EntryKind::Spend, "Groceries", Some(m("300")));
     spend.card = "Blue".into();
@@ -87,6 +89,17 @@ fn month_totals_count_card_bills_and_repayments() {
     assert_eq!(jan.carry, m("4280"));
     assert_eq!(jan.total_out, m("120"));
     assert_eq!(jan.repayments, m("50"));
+}
+
+#[test]
+fn prepaid_charges_leave_the_bill_but_keep_the_repayment() {
+    let mut d = sample();
+    d.fixed[0].prepaid = true;
+    let dec = Ym::new(2026, 12);
+    let bills = budget::card_bills(&d, dec, &d.months[&dec]);
+    assert_eq!(bills[0].fixed, m("20"));
+    let rep = budget::repayments(&d, dec, &d.months[&dec]);
+    assert_eq!((rep[0].person.as_str(), rep[0].amount), ("Ana", m("50")));
 }
 
 #[test]

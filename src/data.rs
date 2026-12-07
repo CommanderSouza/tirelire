@@ -130,6 +130,8 @@ pub struct Fixed {
     pub owed_by: String,
     /// Percentage the person owes; 100 when empty.
     pub share: Option<f64>,
+    /// Paid off in advance: no longer on the card bill, but the person still pays back monthly.
+    pub prepaid: bool,
 }
 
 impl Fixed {
@@ -442,6 +444,7 @@ impl Data {
                         months: t.get(r, "months").parse().ok().filter(|m| *m > 0),
                         owed_by: t.get(r, "owed_by").to_string(),
                         share: opt_pct(t.get(r, "share")),
+                        prepaid: yes(t.get(r, "prepaid")),
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -541,7 +544,7 @@ impl Data {
             (
                 "fixed.csv".into(),
                 write_csv(
-                    &["card", "name", "amount", "start", "months", "owed_by", "share"],
+                    &["card", "name", "amount", "start", "months", "owed_by", "share", "prepaid"],
                     self.fixed
                         .iter()
                         .map(|f| {
@@ -553,6 +556,7 @@ impl Data {
                                 f.months.map(|m| m.to_string()).unwrap_or_default(),
                                 f.owed_by.clone(),
                                 pct_str(f.share),
+                                if f.prepaid { "yes".into() } else { String::new() },
                             ]
                         })
                         .collect(),

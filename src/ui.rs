@@ -365,6 +365,7 @@ fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
             let Target::Fixed(i) = t else { return Row::new(vec![Cell::from("")]) };
             let x = &app.data.fixed[*i];
             let (when, style) = match (x.instalment(ym), x.months) {
+                (Some(n), Some(total)) if x.prepaid => (format!("{n}/{total} paid"), muted()),
                 (Some(n), Some(total)) => (format!("{n}/{total}"), Style::new()),
                 (Some(_), None) => ("monthly".into(), Style::new()),
                 (None, _) if x.start > ym => (format!("from {}", x.start.short()), muted()),
@@ -384,7 +385,7 @@ fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(9), Constraint::Length(12), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(12), Constraint::Length(12), Constraint::Length(11)];
     let title = Line::from(vec![Span::styled(" ↻ Fixed charges ", if app.focus == 0 { accent() } else { muted() }), filter_span(app)]);
     draw_rows(f, app, left, 0, panel(title, app.focus == 0), None, fixed_rows, &widths);
 

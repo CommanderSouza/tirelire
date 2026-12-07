@@ -109,7 +109,7 @@ pub fn card_bills(data: &Data, ym: Ym, entries: &[Entry]) -> Vec<CardBill> {
         .iter()
         .map(|c| {
             let fixed: Money =
-                data.fixed.iter().filter(|f| f.card == c.name && f.active(ym)).map(|f| f.amount).sum();
+                data.fixed.iter().filter(|f| f.card == c.name && !f.prepaid && f.active(ym)).map(|f| f.amount).sum();
             let spending: Money = entries
                 .iter()
                 .filter(|e| e.kind == EntryKind::Spend && e.card == c.name)
@@ -249,7 +249,7 @@ pub fn overview(data: &Data, from: Ym, count: usize) -> Vec<OverviewRow> {
             }
         };
         prev_free = Some(totals.free);
-        let card_fixed = data.fixed.iter().filter(|f| f.active(ym)).map(|f| f.amount).sum();
+        let card_fixed = data.fixed.iter().filter(|f| !f.prepaid && f.active(ym)).map(|f| f.amount).sum();
         let ending = data
             .fixed
             .iter()

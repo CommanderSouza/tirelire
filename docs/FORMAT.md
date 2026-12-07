@@ -61,7 +61,7 @@ The monthly bill template, copied into each new month. `name,amount,due`.
 
 ### fixed.csv
 
-Card charges that repeat. `card,name,amount,start,months,owed_by,share`.
+Card charges that repeat. `card,name,amount,start,months,owed_by,share,prepaid`.
 
 - `start`: the first month the charge is on the bill.
 - `months`: the number of instalments; empty for a subscription with no end.
@@ -69,6 +69,8 @@ Card charges that repeat. `card,name,amount,start,months,owed_by,share`.
   `M − start + 1` of `months`.
 - `owed_by`: a person who pays it back to the card owner; `share`: the percent they owe
   (empty = 100). Their repayment is income in every month the charge covers.
+- `prepaid`: `yes` when the plan was paid off in advance. It is no longer on the card bill,
+  but the person's repayment still comes every month it covers.
 
 ### vacations.csv
 
@@ -110,7 +112,8 @@ and are not stored. Their names, used by `received`: `Advance`, `Salary`, `13º 
 
 ## Month arithmetic
 
-- Card bill of card C in month M = its fixed charges covering M + the `spend` lines of C in M.
+- Card bill of card C in month M = its fixed charges covering M (not prepaid) + the `spend`
+  lines of C in M.
 - Repayments in M, per person = Σ (fixed charges covering M owed by them × share)
   + Σ (`spend` lines in M owed by them × share), rounded to the cent.
 - In = carry + payroll + income + repayments.

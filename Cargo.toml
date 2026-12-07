@@ -1,0 +1,26 @@
+[package]
+name = "tirelire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Tirelire, a Noctalia terminal budget: payslip, months and credit cards on CSV files."
+license = "GPL-3.0-or-later"
+repository = "https://git.disroot.org/souzaricardo/tirelire"
+authors = ["Ricardo Souza"]
+keywords = ["budget", "finance", "tui", "csv"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+csv = "1.4"
+ratatui = "0.30.2"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+strip = "symbols"

@@ -1,0 +1,1027 @@
+//! The application state and everything a key can do. Drawing is in `ui.rs`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use anyhow::Result;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+use ratatui::widgets::TableState;
+
+use crate::budget;
+use crate::data::{Amount, Bill, Card, Data, Entry, EntryKind, Fixed, PayKind, PayRow, trim_float};
+use crate::form::{Field, FieldKind, Form, FormKey};
+use crate::money::Money;
+use crate::tax;
+use crate::ym::Ym;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tab {
+    Overview,
+    Payslip,
+    Card(String),
+    Month(Ym),
+}
+
+/// What a row of a list stands for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// A section heading (not selectable).
+    Header(&'static str),
+    Entry(usize),
+    CardBill(String),
+    Repay(String),
+    Pay(usize),
+    Bill(usize),
+    Fixed(usize),
+    Spend(usize),
+    Month(Ym),
+}
+
+impl Target {
+    pub fn is_header(&self) -> bool {
+        matches!(self, Target::Header(_))
+    }
+}
+
+/// What a form does when saved.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Submit {
+    Entry { ym: Ym, index: Option<usize> },
+    Spend { ym: Ym, card: String, index: Option<usize> },
+    Carry { ym: Ym },
+    Bonus { ym: Ym },
+    Thirteenth { ym: Ym },
+    Pay { index: Option<usize> },
+    TemplateBill { index: Option<usize> },
+    Card { name: Option<String> },
+    Fixed { card: String, index: Option<usize> },
+    Settings,
+    NewMonth,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pending {
+    DeleteEntry { ym: Ym, index: usize },
+    DeletePay(usize),
+    DeleteBill(usize),
+    DeleteFixed(usize),
+    DeleteCard(String),
+    DeleteMonth(Ym),
+    CreateMonth(Ym),
+}
+
+pub enum Overlay {
+    None,
+    Form(Form<Submit>),
+    Confirm { message: String, action: Pending },
+    Help,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Good,
+    Bad,
+}
+
+/// A clickable region and the key it stands for.
+#[derive(Debug, Clone)]
+pub enum Click {
+    Key(KeyCode),
+    Tab(usize),
+    Row { panel: usize, row: usize },
+    Panel(usize),
+}
+
+pub struct App {
+    pub dir: PathBuf,
+    pub data: Data,
+    undo: Vec<Data>,
+    pub tab: Tab,
+    /// The month the card tabs show spending for.
+    pub card_month: Ym,
+    pub focus: usize,
+    pub tables: [TableState; 2],
+    pub overlay: Overlay,
+    pub filter: Option<String>,
+    pub filtering: bool,
+    pub notice: Option<(String, Tone)>,
+    pub clicks: Vec<(Rect, Click)>,
+    pub quit: bool,
+    stamps: BTreeMap<PathBuf, SystemTime>,
+}
+
+const UNDO_DEPTH: usize = 50;
+
+impl App {
+    pub fn new(dir: PathBuf) -> Result<App> {
+        let data = Data::load(&dir)?;
+        let today = Ym::today();
+        let tab = if data.months.contains_key(&today) {
+            Tab::Month(today)
+        } else {
+            data.months.keys().next_back().map(|m| Tab::Month(*m)).unwrap_or(Tab::Overview)
+        };
+        let mut app = App {
+            dir,
+            data,
+            undo: Vec::new(),
+            tab,
+            card_month: today,
+            focus: 0,
+            tables: [TableState::default(), TableState::default()],
+            overlay: Overlay::None,
+            filter: None,
+            filtering: false,
+            notice: None,
+            clicks: Vec::new(),
+            quit: false,
+            stamps: BTreeMap::new(),
+        };
+        app.stamps = app.scan();
+        app.reset_selection();
+        Ok(app)
+    }
+
+    // ------------------------------------------------------------------ files
+
+    fn scan(&self) -> BTreeMap<PathBuf, SystemTime> {
+        let mut out = BTreeMap::new();
+        let mut add = |p: PathBuf| {
+            if let Ok(t) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                out.insert(p, t);
+            }
+        };
+        for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv"] {
+            add(self.dir.join(f));
+        }
+        if let Ok(rd) = std::fs::read_dir(self.dir.join(crate::data::MONTHS_DIR)) {
+            for e in rd.flatten() {
+                if e.path().extension().is_some_and(|x| x == "csv") {
+                    add(e.path());
+                }
+            }
+        }
+        out
+    }
+
+    /// Reload when another program (Navette, the phone app) changed the files.
+    pub fn poll_files(&mut self) {
+        let now = self.scan();
+        if now == self.stamps {
+            return;
+        }
+        self.stamps = now;
+        match Data::load(&self.dir) {
+            Ok(d) => {
+                if d != self.data {
+                    self.data = d;
+                    self.undo.clear();
+                    self.fix_tab();
+                    self.notify("Reloaded: the files changed on disk", Tone::Info);
+                }
+            }
+            Err(e) => self.notify(format!("Could not reload: {e:#}"), Tone::Bad),
+        }
+    }
+
+    /// Apply a change: keep the old data for undo, then save.
+    fn change(&mut self, f: impl FnOnce(&mut Data)) {
+        let before = self.data.clone();
+        f(&mut self.data);
+        if self.data == before {
+            return;
+        }
+        self.undo.push(before);
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.save();
+    }
+
+    fn save(&mut self) {
+        match self.data.save(&self.dir) {
+            Ok(_) => self.stamps = self.scan(),
+            Err(e) => self.notify(format!("Could not save: {e:#}"), Tone::Bad),
+        }
+    }
+
+    fn undo(&mut self) {
+        match self.undo.pop() {
+            Some(d) => {
+                self.data = d;
+                self.save();
+                self.fix_tab();
+                self.notify("Undone", Tone::Info);
+            }
+            None => self.notify("Nothing to undo", Tone::Info),
+        }
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>, tone: Tone) {
+        self.notice = Some((text.into(), tone));
+    }
+
+    // ------------------------------------------------------------------ tabs
+
+    pub fn tabs(&self) -> Vec<Tab> {
+        let mut t = vec![Tab::Overview, Tab::Payslip];
+        t.extend(self.data.cards.iter().map(|c| Tab::Card(c.name.clone())));
+        t.extend(self.data.months.keys().map(|m| Tab::Month(*m)));
+        t
+    }
+
+    pub fn tab_label(t: &Tab) -> String {
+        match t {
+            Tab::Overview => "Overview".into(),
+            Tab::Payslip => "Payslip".into(),
+            Tab::Card(name) => name.clone(),
+            Tab::Month(ym) => ym.short(),
+        }
+    }
+
+    fn set_tab(&mut self, t: Tab) {
+        if t != self.tab {
+            self.tab = t;
+            self.focus = 0;
+            self.filter = None;
+            self.reset_selection();
+        }
+    }
+
+    /// After a reload or undo the current tab may be gone.
+    fn fix_tab(&mut self) {
+        if !self.tabs().contains(&self.tab) {
+            self.tab = Tab::Overview;
+            self.focus = 0;
+        }
+        for p in 0..2 {
+            self.clamp(p);
+        }
+    }
+
+    fn step_tab(&mut self, step: i64) {
+        let tabs = self.tabs();
+        let i = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as i64;
+        let n = tabs.len() as i64;
+        self.set_tab(tabs[(i + step).rem_euclid(n) as usize].clone());
+    }
+
+    pub fn panels(&self) -> usize {
+        match self.tab {
+            Tab::Overview | Tab::Month(_) => 1,
+            Tab::Payslip | Tab::Card(_) => 2,
+        }
+    }
+
+    // ------------------------------------------------------------------ rows
+
+    fn matches(&self, name: &str) -> bool {
+        match &self.filter {
+            Some(f) if !f.is_empty() => name.to_lowercase().contains(&f.to_lowercase()),
+            _ => true,
+        }
+    }
+
+    /// The selectable targets of a panel, in display order (headers included).
+    pub fn targets(&self, panel: usize) -> Vec<Target> {
+        let d = &self.data;
+        match (&self.tab, panel) {
+            (Tab::Overview, _) => self.overview_months().into_iter().map(Target::Month).collect(),
+            (Tab::Payslip, 0) => (0..d.payslip.len()).filter(|&i| self.matches(&d.payslip[i].name)).map(Target::Pay).collect(),
+            (Tab::Payslip, _) => (0..d.bills.len()).filter(|&i| self.matches(&d.bills[i].name)).map(Target::Bill).collect(),
+            (Tab::Card(card), 0) => (0..d.fixed.len())
+                .filter(|&i| d.fixed[i].card == *card && self.matches(&d.fixed[i].name))
+                .map(Target::Fixed)
+                .collect(),
+            (Tab::Card(card), _) => d
+                .months
+                .get(&self.card_month)
+                .map(|es| {
+                    (0..es.len())
+                        .filter(|&i| es[i].kind == EntryKind::Spend && es[i].card == *card && self.matches(&es[i].name))
+                        .map(Target::Spend)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            (Tab::Month(ym), _) => self.month_targets(*ym),
+        }
+    }
+
+    fn month_targets(&self, ym: Ym) -> Vec<Target> {
+        let Some(entries) = self.data.months.get(&ym) else { return Vec::new() };
+        let of = |k: EntryKind| -> Vec<Target> {
+            (0..entries.len()).filter(|&i| entries[i].kind == k && self.matches(&entries[i].name)).map(Target::Entry).collect()
+        };
+        let mut income = of(EntryKind::Carry);
+        income.extend(of(EntryKind::Income));
+        for r in budget::repayments(&self.data, ym, entries) {
+            if self.matches(&r.person) {
+                income.push(Target::Repay(r.person));
+            }
+        }
+        let mut bills = of(EntryKind::Bill);
+        for c in budget::card_bills(&self.data, ym, entries) {
+            if c.total != Money::ZERO && self.matches(&c.card) {
+                bills.push(Target::CardBill(c.card));
+            }
+        }
+        let mut out = Vec::new();
+        for (title, items) in [
+            ("Income", income),
+            ("Bills", bills),
+            ("One-off payments", of(EntryKind::OneOff)),
+            ("Maybe (not counted)", of(EntryKind::Maybe)),
+        ] {
+            if !items.is_empty() {
+                out.push(Target::Header(title));
+                out.extend(items);
+            }
+        }
+        out
+    }
+
+    /// Created months, then plans up to a year after the current month.
+    pub fn overview_months(&self) -> Vec<Ym> {
+        let today = Ym::today();
+        let first = self.data.months.keys().next().copied().unwrap_or(today).min(today);
+        let last = today.plus(11).max(self.data.months.keys().next_back().copied().unwrap_or(today));
+        (0..=first.until(last)).map(|i| first.plus(i)).collect()
+    }
+
+    fn selected(&self) -> Option<Target> {
+        let t = self.targets(self.focus);
+        self.tables[self.focus].selected().and_then(|i| t.get(i).cloned()).filter(|t| !t.is_header())
+    }
+
+    fn reset_selection(&mut self) {
+        for p in 0..2 {
+            self.tables[p] = TableState::default();
+            let t = self.targets(p);
+            let first = match self.tab {
+                Tab::Overview => {
+                    let today = Ym::today();
+                    t.iter().position(|x| *x == Target::Month(today))
+                }
+                _ => None,
+            }
+            .or_else(|| t.iter().position(|x| !x.is_header()));
+            self.tables[p].select(first);
+        }
+    }
+
+    fn clamp(&mut self, panel: usize) {
+        let t = self.targets(panel);
+        let sel = self.tables[panel].selected().unwrap_or(0);
+        if t.is_empty() {
+            self.tables[panel].select(None);
+            return;
+        }
+        let mut i = sel.min(t.len() - 1);
+        while i > 0 && t[i].is_header() {
+            i -= 1;
+        }
+        if t[i].is_header() {
+            i = t.iter().position(|x| !x.is_header()).unwrap_or(0);
+        }
+        self.tables[panel].select(Some(i));
+    }
+
+    fn move_sel(&mut self, step: i64) {
+        let t = self.targets(self.focus);
+        let Some(start) = self.tables[self.focus].selected() else { return self.jump(false) };
+        let (mut i, dir) = (start as i64, step.signum());
+        for _ in 0..step.abs() {
+            let mut j = i + dir;
+            while j >= 0 && (j as usize) < t.len() && t[j as usize].is_header() {
+                j += dir;
+            }
+            if j < 0 || j as usize >= t.len() {
+                break;
+            }
+            i = j;
+        }
+        self.tables[self.focus].select(Some(i as usize));
+    }
+
+    fn jump(&mut self, end: bool) {
+        let t = self.targets(self.focus);
+        let pos = if end { t.iter().rposition(|x| !x.is_header()) } else { t.iter().position(|x| !x.is_header()) };
+        self.tables[self.focus].select(pos);
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    pub fn key(&mut self, k: KeyEvent) {
+        if !matches!(self.overlay, Overlay::None) {
+            return self.overlay_key(k);
+        }
+        if self.filtering {
+            match k.code {
+                KeyCode::Esc => {
+                    self.filtering = false;
+                    self.filter = None;
+                }
+                KeyCode::Enter => self.filtering = false,
+                KeyCode::Backspace => {
+                    if let Some(f) = &mut self.filter {
+                        f.pop();
+                    }
+                }
+                KeyCode::Char(c) => self.filter.get_or_insert_default().push(c),
+                _ => {}
+            }
+            self.clamp(self.focus);
+            return;
+        }
+        self.notice = None;
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('c') if ctrl => self.quit = true,
+            KeyCode::Char('?') | KeyCode::F(1) => self.overlay = Overlay::Help,
+            KeyCode::Tab => self.step_tab(1),
+            KeyCode::BackTab => self.step_tab(-1),
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(t) = self.tabs().get(c as usize - '1' as usize) {
+                    self.set_tab(t.clone());
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
+            KeyCode::PageUp => self.move_sel(-10),
+            KeyCode::PageDown => self.move_sel(10),
+            KeyCode::Home => self.jump(false),
+            KeyCode::End => self.jump(true),
+            KeyCode::Left | KeyCode::Right if self.panels() == 2 => self.focus = 1 - self.focus,
+            KeyCode::Char('[') => self.step_month(-1),
+            KeyCode::Char(']') => self.step_month(1),
+            KeyCode::Char('/') => {
+                self.filtering = true;
+                self.filter = Some(String::new());
+            }
+            KeyCode::Esc => self.filter = None,
+            KeyCode::Char('u') => self.undo(),
+            KeyCode::Char('n') => self.new_month_form(),
+            KeyCode::Char('C') => self.card_form(None),
+            KeyCode::Char('a') => self.add(),
+            KeyCode::Enter | KeyCode::Char('e') => self.edit(),
+            KeyCode::Char('d') | KeyCode::Delete => self.delete(),
+            KeyCode::Char(' ') => self.toggle(),
+            KeyCode::Char('b') => self.month_only(|a, ym| a.bonus_form(ym)),
+            KeyCode::Char('t') => self.month_only(|a, ym| a.thirteenth_form(ym)),
+            KeyCode::Char('c') => self.month_only(|a, ym| a.carry_form(ym)),
+            KeyCode::Char('s') => self.settings_form(),
+            KeyCode::Char('X') => self.delete_tab(),
+            _ => {}
+        }
+    }
+
+    fn month_only(&mut self, f: impl FnOnce(&mut App, Ym)) {
+        if let Tab::Month(ym) = self.tab {
+            f(self, ym)
+        }
+    }
+
+    /// `[`/`]`: the previous or next month tab, or the spending month on a card tab.
+    fn step_month(&mut self, step: i64) {
+        match self.tab {
+            Tab::Card(_) => {
+                self.card_month = self.card_month.plus(step);
+                self.tables[1] = TableState::default();
+                self.clamp(1);
+            }
+            Tab::Month(ym) => {
+                let months: Vec<Ym> = self.data.months.keys().copied().collect();
+                if let Some(i) = months.iter().position(|m| *m == ym) {
+                    let j = i as i64 + step;
+                    if j >= 0 && (j as usize) < months.len() {
+                        self.set_tab(Tab::Month(months[j as usize]));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn mouse(&mut self, m: MouseEvent) {
+        let pos = Position::new(m.column, m.row);
+        let hit = self.clicks.iter().rev().find(|(r, _)| r.contains(pos)).map(|(_, c)| c.clone());
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Overlay::Help = self.overlay {
+                    self.overlay = Overlay::None;
+                    return;
+                }
+                match hit {
+                    Some(Click::Key(code)) => self.key(KeyEvent::new(code, KeyModifiers::NONE)),
+                    Some(Click::Tab(i)) if matches!(self.overlay, Overlay::None) => {
+                        if let Some(t) = self.tabs().get(i) {
+                            self.set_tab(t.clone());
+                        }
+                    }
+                    Some(Click::Row { panel, row }) if matches!(self.overlay, Overlay::None) => {
+                        self.focus = panel;
+                        if self.targets(panel).get(row).is_some_and(|t| !t.is_header()) {
+                            self.tables[panel].select(Some(row));
+                        }
+                    }
+                    Some(Click::Panel(p)) if matches!(self.overlay, Overlay::None) => self.focus = p,
+                    _ => {}
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if matches!(self.overlay, Overlay::None) => {
+                if let Some(Click::Row { panel, .. } | Click::Panel(panel)) = hit {
+                    self.focus = panel;
+                }
+                self.move_sel(if m.kind == MouseEventKind::ScrollUp { -1 } else { 1 });
+            }
+            _ => {}
+        }
+    }
+
+    fn overlay_key(&mut self, k: KeyEvent) {
+        match &mut self.overlay {
+            Overlay::None => {}
+            Overlay::Help => self.overlay = Overlay::None,
+            Overlay::Confirm { action, .. } => match k.code {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    let a = action.clone();
+                    self.overlay = Overlay::None;
+                    self.confirmed(a);
+                }
+                KeyCode::Char('n') | KeyCode::Esc => self.overlay = Overlay::None,
+                _ => {}
+            },
+            Overlay::Form(form) => {
+                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                match k.code {
+                    KeyCode::Esc => self.overlay = Overlay::None,
+                    KeyCode::Enter => {
+                        if form.validate() {
+                            let Overlay::Form(form) = std::mem::replace(&mut self.overlay, Overlay::None) else { unreachable!() };
+                            if let Err(msg) = self.submit(&form) {
+                                let mut form = form;
+                                form.error = Some(msg);
+                                self.overlay = Overlay::Form(form);
+                            }
+                        }
+                    }
+                    KeyCode::Up | KeyCode::BackTab => form.key(FormKey::Up),
+                    KeyCode::Down | KeyCode::Tab => form.key(FormKey::Down),
+                    KeyCode::Left => form.key(FormKey::Left),
+                    KeyCode::Right => form.key(FormKey::Right),
+                    KeyCode::Backspace => form.key(FormKey::Backspace),
+                    KeyCode::Char('u') if ctrl => form.key(FormKey::Clear),
+                    KeyCode::Char(c) => form.key(FormKey::Char(c)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ actions
+
+    fn add(&mut self) {
+        match self.tab.clone() {
+            Tab::Overview => self.new_month_form(),
+            Tab::Payslip if self.focus == 0 => self.pay_form(None),
+            Tab::Payslip => self.bill_form(None),
+            Tab::Card(card) if self.focus == 0 => self.fixed_form(card, None),
+            Tab::Card(card) => self.spend_form(card, None),
+            Tab::Month(ym) => self.entry_form(ym, None),
+        }
+    }
+
+    fn edit(&mut self) {
+        let Some(t) = self.selected() else { return };
+        match (self.tab.clone(), t) {
+            (Tab::Overview, Target::Month(ym)) => {
+                if self.data.months.contains_key(&ym) {
+                    self.set_tab(Tab::Month(ym));
+                } else {
+                    self.overlay = Overlay::Confirm {
+                        message: format!("Create {}?", ym.long()),
+                        action: Pending::CreateMonth(ym),
+                    };
+                }
+            }
+            (_, Target::Pay(i)) => self.pay_form(Some(i)),
+            (_, Target::Bill(i)) => self.bill_form(Some(i)),
+            (Tab::Card(card), Target::Fixed(i)) => self.fixed_form(card, Some(i)),
+            (Tab::Card(card), Target::Spend(i)) => self.spend_form(card, Some(i)),
+            (Tab::Month(ym), Target::Entry(i)) => {
+                if self.data.months[&ym][i].kind == EntryKind::Carry {
+                    self.carry_form(ym)
+                } else {
+                    self.entry_form(ym, Some(i))
+                }
+            }
+            (Tab::Month(_), Target::CardBill(card)) => self.set_tab(Tab::Card(card)),
+            (Tab::Month(_), Target::Repay(_)) => {
+                self.notify("A repayment comes from card charges marked as owed; edit them on the card tab", Tone::Info)
+            }
+            _ => {}
+        }
+    }
+
+    fn delete(&mut self) {
+        let Some(t) = self.selected() else { return };
+        let (message, action) = match (&self.tab, t) {
+            (Tab::Month(ym), Target::Entry(i)) => {
+                (format!("Delete {:?}?", self.data.months[ym][i].name), Pending::DeleteEntry { ym: *ym, index: i })
+            }
+            (Tab::Card(_), Target::Spend(i)) => (
+                format!("Delete {:?}?", self.data.months[&self.card_month][i].name),
+                Pending::DeleteEntry { ym: self.card_month, index: i },
+            ),
+            (_, Target::Pay(i)) => (format!("Delete payslip line {:?}?", self.data.payslip[i].name), Pending::DeletePay(i)),
+            (_, Target::Bill(i)) => (format!("Delete bill {:?} from the template?", self.data.bills[i].name), Pending::DeleteBill(i)),
+            (_, Target::Fixed(i)) => (format!("Delete {:?}?", self.data.fixed[i].name), Pending::DeleteFixed(i)),
+            _ => return,
+        };
+        self.overlay = Overlay::Confirm { message, action };
+    }
+
+    /// `X`: delete the card or month of the current tab.
+    fn delete_tab(&mut self) {
+        let (message, action) = match &self.tab {
+            Tab::Card(c) => (
+                format!("Delete card {c:?} with its fixed charges? Its spending stays in the months."),
+                Pending::DeleteCard(c.clone()),
+            ),
+            Tab::Month(ym) => (format!("Delete {} and everything in it?", ym.long()), Pending::DeleteMonth(*ym)),
+            _ => return,
+        };
+        self.overlay = Overlay::Confirm { message, action };
+    }
+
+    fn confirmed(&mut self, p: Pending) {
+        match p {
+            Pending::DeleteEntry { ym, index } => self.change(|d| {
+                if let Some(es) = d.months.get_mut(&ym) {
+                    es.remove(index);
+                }
+            }),
+            Pending::DeletePay(i) => self.change(|d| {
+                d.payslip.remove(i);
+            }),
+            Pending::DeleteBill(i) => self.change(|d| {
+                d.bills.remove(i);
+            }),
+            Pending::DeleteFixed(i) => self.change(|d| {
+                d.fixed.remove(i);
+            }),
+            Pending::DeleteCard(c) => {
+                self.change(|d| {
+                    d.cards.retain(|x| x.name != c);
+                    d.fixed.retain(|x| x.card != c);
+                });
+                self.set_tab(Tab::Overview);
+            }
+            Pending::DeleteMonth(ym) => {
+                self.change(|d| {
+                    d.months.remove(&ym);
+                });
+                self.set_tab(Tab::Overview);
+            }
+            Pending::CreateMonth(ym) => self.create_month(ym),
+        }
+        self.clamp(self.focus);
+    }
+
+    fn create_month(&mut self, ym: Ym) {
+        if self.data.months.contains_key(&ym) {
+            return self.set_tab(Tab::Month(ym));
+        }
+        let entries = budget::new_month(&self.data, ym);
+        self.change(|d| {
+            d.months.insert(ym, entries);
+        });
+        self.set_tab(Tab::Month(ym));
+        self.notify(format!("Created {} from the payslip and the bill template", ym.long()), Tone::Good);
+    }
+
+    fn toggle(&mut self) {
+        let Some(t) = self.selected() else { return };
+        let ym = match self.tab {
+            Tab::Month(ym) => ym,
+            _ => return,
+        };
+        let marker = |kind: EntryKind, name: String| {
+            move |d: &mut Data| {
+                let es = d.months.get_mut(&ym).expect("month exists");
+                match es.iter_mut().find(|e| e.kind == kind && e.name == name) {
+                    Some(e) => e.paid = !e.paid,
+                    None => {
+                        let mut e = Entry::new(kind, &name, None);
+                        e.paid = true;
+                        es.push(e);
+                    }
+                }
+            }
+        };
+        match t {
+            Target::Entry(i) => self.change(|d| {
+                let e = &mut d.months.get_mut(&ym).expect("month exists")[i];
+                if e.kind != EntryKind::Carry {
+                    e.paid = !e.paid;
+                }
+            }),
+            Target::CardBill(c) => self.change(marker(EntryKind::CardBill, c)),
+            Target::Repay(p) => self.change(marker(EntryKind::Repay, p)),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ forms
+
+    fn open(&mut self, title: impl Into<String>, fields: Vec<Field>, submit: Submit) {
+        self.overlay = Overlay::Form(Form::new(title, fields, submit));
+    }
+
+    fn entry_form(&mut self, ym: Ym, index: Option<usize>) {
+        let e = index.map(|i| self.data.months[&ym][i].clone());
+        let kind = e.as_ref().map(|e| e.kind.key()).unwrap_or("oneoff");
+        let fields = vec![
+            Field::new("Kind", FieldKind::Choice(vec!["income", "bill", "oneoff", "maybe"]), kind),
+            Field::new("Name", FieldKind::Text, e.as_ref().map(|e| e.name.clone()).unwrap_or_default()),
+            Field::new("Amount", FieldKind::Money { optional: false }, money_field(e.as_ref().and_then(|e| e.amount))),
+            Field::new("Due day", FieldKind::Day, e.as_ref().and_then(|e| e.due).map(|d| d.to_string()).unwrap_or_default()),
+        ];
+        let title = if index.is_some() { format!("Edit · {}", ym.long()) } else { format!("Add to {}", ym.long()) };
+        self.open(title, fields, Submit::Entry { ym, index });
+    }
+
+    fn spend_form(&mut self, card: String, index: Option<usize>) {
+        let ym = self.card_month;
+        let e = index.map(|i| self.data.months[&ym][i].clone());
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, e.as_ref().map(|e| e.name.clone()).unwrap_or_default()),
+            Field::new("Amount", FieldKind::Money { optional: false }, money_field(e.as_ref().and_then(|e| e.amount))),
+            Field::new("Owed by", FieldKind::Text, e.as_ref().map(|e| e.owed_by.clone()).unwrap_or_default()),
+            Field::new("Share %", FieldKind::Percent, e.as_ref().and_then(|e| e.share).map(trim_float).unwrap_or_default()),
+        ];
+        self.open(format!("{card} · spending in {}", ym.long()), fields, Submit::Spend { ym, card, index });
+    }
+
+    fn fixed_form(&mut self, card: String, index: Option<usize>) {
+        let f = index.map(|i| self.data.fixed[i].clone());
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, f.as_ref().map(|f| f.name.clone()).unwrap_or_default()),
+            Field::new("Amount", FieldKind::Money { optional: false }, money_field(f.as_ref().map(|f| f.amount))),
+            Field::new("First month", FieldKind::Month, f.as_ref().map(|f| f.start).unwrap_or(self.card_month).to_string()),
+            Field::new("Instalments", FieldKind::Count, f.as_ref().and_then(|f| f.months).map(|m| m.to_string()).unwrap_or_default()),
+            Field::new("Owed by", FieldKind::Text, f.as_ref().map(|f| f.owed_by.clone()).unwrap_or_default()),
+            Field::new("Share %", FieldKind::Percent, f.as_ref().and_then(|f| f.share).map(trim_float).unwrap_or_default()),
+        ];
+        let title = format!("{card} · {} fixed charge", if index.is_some() { "edit" } else { "new" });
+        self.open(title, fields, Submit::Fixed { card, index });
+    }
+
+    fn pay_form(&mut self, index: Option<usize>) {
+        let p = index.map(|i| self.data.payslip[i].clone());
+        let kinds: Vec<&'static str> = PayKind::ALL.iter().map(|k| k.key()).collect();
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, p.as_ref().map(|p| p.name.clone()).unwrap_or_default()),
+            Field::new("Kind", FieldKind::Choice(kinds), p.as_ref().map(|p| p.kind.key()).unwrap_or("deduction")),
+            Field::new("Amount", FieldKind::AmountOrPercent, p.as_ref().and_then(|p| p.amount).map(amount_field).unwrap_or_default()),
+        ];
+        self.open("Payslip line", fields, Submit::Pay { index });
+    }
+
+    fn bill_form(&mut self, index: Option<usize>) {
+        let b = index.map(|i| self.data.bills[i].clone());
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, b.as_ref().map(|b| b.name.clone()).unwrap_or_default()),
+            Field::new("Amount", FieldKind::Money { optional: false }, money_field(b.as_ref().map(|b| b.amount))),
+            Field::new("Due day", FieldKind::Day, b.as_ref().and_then(|b| b.due).map(|d| d.to_string()).unwrap_or_default()),
+        ];
+        self.open("Monthly bill (template for new months)", fields, Submit::TemplateBill { index });
+    }
+
+    fn card_form(&mut self, name: Option<String>) {
+        let c = name.as_ref().and_then(|n| self.data.cards.iter().find(|c| c.name == *n).cloned());
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, c.as_ref().map(|c| c.name.clone()).unwrap_or_default()),
+            Field::new("Due day", FieldKind::Day, c.as_ref().and_then(|c| c.due).map(|d| d.to_string()).unwrap_or_default()),
+        ];
+        self.open(if name.is_some() { "Edit card" } else { "New card" }, fields, Submit::Card { name });
+    }
+
+    fn carry_form(&mut self, ym: Ym) {
+        let cur = self.data.months[&ym].iter().find(|e| e.kind == EntryKind::Carry).and_then(|e| e.amount);
+        let fields = vec![Field::new("Amount", FieldKind::Money { optional: true }, money_field(cur))];
+        self.open("Carried over (empty = last month's FREE)", fields, Submit::Carry { ym });
+    }
+
+    fn bonus_form(&mut self, ym: Ym) {
+        let fields = vec![
+            Field::new("Name", FieldKind::Text, "Bonus"),
+            Field::new("Gross", FieldKind::Money { optional: false }, ""),
+        ];
+        self.open(format!("Bonus in {} (net after its IRRF)", ym.long()), fields, Submit::Bonus { ym });
+    }
+
+    fn thirteenth_form(&mut self, ym: Ym) {
+        let p = budget::payslip(&self.data, ym);
+        let fields = vec![
+            Field::new("Part", FieldKind::Choice(vec!["1st", "2nd"]), if ym.month == 12 { "2nd" } else { "1st" }),
+            Field::new("Gross 13º", FieldKind::Money { optional: false }, money_field(Some(p.salary))),
+            Field::new("1st part paid", FieldKind::Money { optional: true }, ""),
+        ];
+        self.open(format!("13º salary in {}", ym.long()), fields, Submit::Thirteenth { ym });
+    }
+
+    fn settings_form(&mut self) {
+        let fields = vec![Field::new("Dependants", FieldKind::Count, self.data.settings.dependants.to_string())];
+        self.open("Settings", fields, Submit::Settings);
+    }
+
+    fn new_month_form(&mut self) {
+        let next = self.data.months.keys().next_back().map(|m| m.next()).unwrap_or_else(Ym::today);
+        let fields = vec![Field::new("Month", FieldKind::Month, next.to_string())];
+        self.open("New month (from the payslip and bill template)", fields, Submit::NewMonth);
+    }
+
+    fn submit(&mut self, f: &Form<Submit>) -> std::result::Result<(), String> {
+        let money = |l: &str| Money::parse(f.get(l));
+        let day = |l: &str| f.get(l).parse::<u8>().ok();
+        let text = |l: &str| f.get(l).to_string();
+        let pct = |l: &str| f.get(l).trim_end_matches('%').replace(',', ".").parse::<f64>().ok();
+        match f.submit.clone() {
+            Submit::Entry { ym, index } => {
+                if text("Name").is_empty() {
+                    return Err("Name: needed".into());
+                }
+                let kind = EntryKind::parse(f.get("Kind")).expect("choice");
+                self.change(|d| {
+                    let es = d.months.get_mut(&ym).expect("month exists");
+                    let e = match index {
+                        Some(i) => &mut es[i],
+                        None => {
+                            es.push(Entry::new(kind, "", None));
+                            es.last_mut().expect("just pushed")
+                        }
+                    };
+                    e.kind = kind;
+                    e.name = text("Name");
+                    e.amount = money("Amount");
+                    e.due = day("Due day");
+                });
+            }
+            Submit::Spend { ym, card, index } => {
+                if text("Name").is_empty() {
+                    return Err("Name: needed".into());
+                }
+                let fresh = budget::new_month(&self.data, ym);
+                let created = !self.data.months.contains_key(&ym);
+                self.change(|d| {
+                    let es = d.months.entry(ym).or_insert(fresh);
+                    let e = match index {
+                        Some(i) => &mut es[i],
+                        None => {
+                            es.push(Entry::new(EntryKind::Spend, "", None));
+                            es.last_mut().expect("just pushed")
+                        }
+                    };
+                    e.name = text("Name");
+                    e.amount = money("Amount");
+                    e.card = card;
+                    e.owed_by = text("Owed by");
+                    e.share = pct("Share %");
+                });
+                if created {
+                    self.notify(format!("Created {} for this spending", ym.long()), Tone::Good);
+                }
+            }
+            Submit::Fixed { card, index } => {
+                if text("Name").is_empty() {
+                    return Err("Name: needed".into());
+                }
+                let item = Fixed {
+                    card,
+                    name: text("Name"),
+                    amount: money("Amount").unwrap_or_default(),
+                    start: Ym::parse(f.get("First month")).expect("validated"),
+                    months: f.get("Instalments").parse().ok(),
+                    owed_by: text("Owed by"),
+                    share: pct("Share %"),
+                };
+                self.change(|d| match index {
+                    Some(i) => d.fixed[i] = item,
+                    None => d.fixed.push(item),
+                });
+            }
+            Submit::Pay { index } => {
+                let kind = PayKind::parse(f.get("Kind")).expect("choice");
+                let amount = Amount::parse(f.get("Amount"));
+                if !kind.computed() && amount.is_none() {
+                    return Err("Amount: needed for this kind".into());
+                }
+                let row = PayRow { name: text("Name"), kind, amount: if kind.computed() { None } else { amount } };
+                self.change(|d| match index {
+                    Some(i) => d.payslip[i] = row,
+                    None => d.payslip.push(row),
+                });
+            }
+            Submit::TemplateBill { index } => {
+                if text("Name").is_empty() {
+                    return Err("Name: needed".into());
+                }
+                let b = Bill { name: text("Name"), amount: money("Amount").unwrap_or_default(), due: day("Due day") };
+                self.change(|d| match index {
+                    Some(i) => d.bills[i] = b,
+                    None => d.bills.push(b),
+                });
+            }
+            Submit::Card { name } => {
+                let new = text("Name");
+                if new.is_empty() {
+                    return Err("Name: needed".into());
+                }
+                if Some(&new) != name.as_ref() && self.data.cards.iter().any(|c| c.name == new) {
+                    return Err("Name: a card with this name exists".into());
+                }
+                let due = day("Due day");
+                let old = name.clone();
+                self.change(|d| match &old {
+                    Some(old) => {
+                        for c in d.cards.iter_mut().filter(|c| c.name == *old) {
+                            c.name = new.clone();
+                            c.due = due;
+                        }
+                        for f in d.fixed.iter_mut().filter(|f| f.card == *old) {
+                            f.card = new.clone();
+                        }
+                        for e in d.months.values_mut().flatten() {
+                            if e.card == *old {
+                                e.card = new.clone();
+                            }
+                            if e.kind == EntryKind::CardBill && e.name == *old {
+                                e.name = new.clone();
+                            }
+                        }
+                    }
+                    None => d.cards.push(Card { name: new.clone(), due }),
+                });
+                self.tab = Tab::Card(new);
+                self.focus = 0;
+                self.reset_selection();
+            }
+            Submit::Carry { ym } => {
+                let amount = money("Amount");
+                self.change(|d| {
+                    let es = d.months.get_mut(&ym).expect("month exists");
+                    match es.iter_mut().find(|e| e.kind == EntryKind::Carry) {
+                        Some(e) => e.amount = amount,
+                        None => es.insert(0, Entry::new(EntryKind::Carry, "Carried over", amount)),
+                    }
+                });
+            }
+            Submit::Bonus { ym } => {
+                let gross = money("Gross").unwrap_or_default();
+                let p = budget::payslip(&self.data, ym);
+                let net = tax::bonus_net(gross, p.taxable, p.inss, self.data.settings.dependants, ym);
+                let name = format!("{} (gross {})", if text("Name").is_empty() { "Bonus".into() } else { text("Name") }, gross.plain());
+                self.change(|d| {
+                    let mut e = Entry::new(EntryKind::Income, &name, Some(net));
+                    e.due = Some(30);
+                    d.months.get_mut(&ym).expect("month exists").push(e);
+                });
+                self.notify(format!("Bonus net {net}: IRRF takes {}", gross - net), Tone::Good);
+            }
+            Submit::Thirteenth { ym } => {
+                let gross = money("Gross 13º").unwrap_or_default();
+                let t = tax::thirteenth(gross, money("1st part paid"), self.data.settings.dependants, ym);
+                let (name, amount) = if f.get("Part") == "1st" { ("13º (1/2)", t.first) } else { ("13º (2/2)", t.second) };
+                self.change(|d| {
+                    d.months.get_mut(&ym).expect("month exists").push(Entry::new(EntryKind::Income, name, Some(amount)));
+                });
+                if f.get("Part") == "2nd" {
+                    self.notify(format!("13º 2nd part {}: INSS {}, IRRF {}, 1st part {}", t.second, t.inss, t.irrf, t.first), Tone::Good);
+                }
+            }
+            Submit::Settings => {
+                let n = f.get("Dependants").parse().unwrap_or(0);
+                self.change(|d| d.settings.dependants = n);
+            }
+            Submit::NewMonth => self.create_month(Ym::parse(f.get("Month")).expect("validated")),
+        }
+        self.clamp(self.focus);
+        Ok(())
+    }
+}
+
+fn money_field(m: Option<Money>) -> String {
+    m.map(|m| m.plain().replace('.', "")).unwrap_or_default()
+}
+
+fn amount_field(a: Amount) -> String {
+    match a {
+        Amount::Fixed(m) => money_field(Some(m)),
+        Amount::Percent(_) => a.to_file(),
+    }
+}

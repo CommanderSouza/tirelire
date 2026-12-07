@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tirelire
+GenericName=Budget
+Comment=Plan your month: payslip, bills and credit cards
+Exec=env -u TMUX -u TMUX_PANE -u TERM_PROGRAM kitty --app-id local.tirelire.Budget --title Tirelire --session none -- tirelire
+Icon=local.tirelire.Budget
+Terminal=false
+StartupWMClass=local.tirelire.Budget
+Categories=Office;Finance;
+Keywords=Money;Finance;Bills;Salary;Credit card;
+StartupNotify=false
+DBusActivatable=false

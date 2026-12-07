@@ -1,0 +1,15 @@
+# Tirelire
+
+A Noctalia terminal budget in Rust + ratatui, with Rossignol's look (see the Noctalia TUI
+guide). The data is a folder of CSV files shared with a future Android app: `docs/FORMAT.md`
+is the contract, and any change to the files or the arithmetic updates it in the same commit.
+
+- `src/money.rs` cents; `src/ym.rs` months; `src/tax.rs` INSS/IRRF/bonus/13º (update the
+  tables each January); `src/data.rs` the CSV files; `src/budget.rs` payslip and month
+  arithmetic; `src/app.rs` state and keys; `src/form.rs` the edit overlay; `src/ui.rs` drawing.
+- Test: `cargo clippy --all-targets` and `cargo test`. Tests never touch real data: run the
+  app with `--data <scratch dir>`.
+- Tax expectations in `tests/tax.rs` use made-up salaries; never put real payslip figures in
+  this public repo.
+- Package: `git archive --prefix=tirelire-<ver>/ -o packaging/arch/tirelire-<ver>.tar.gz HEAD`,
+  then `makepkg` in `packaging/arch/`, move the package to `dist/`, delete `src/` and `pkg/`.

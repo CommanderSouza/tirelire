@@ -1,0 +1,39 @@
+pkgname=tirelire
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A Noctalia terminal budget: payslip, months and credit cards on CSV files'
+arch=('x86_64')
+license=('GPL-3.0-or-later')
+depends=('glibc' 'libgcc' 'hicolor-icon-theme' 'kitty')
+makedepends=('rust')
+checkdepends=('desktop-file-utils')
+
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+_app_id=local.tirelire.Budget
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  cargo test --frozen --release
+  "target/release/$pkgname" --version | grep -Fx "$pkgname $pkgver"
+  desktop-file-validate "assets/$_app_id.desktop"
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "assets/$_app_id.desktop" "$pkgdir/usr/share/applications/$_app_id.desktop"
+  install -Dm644 "assets/$_app_id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_app_id.svg"
+  install -Dm644 docs/FORMAT.md "$pkgdir/usr/share/doc/$pkgname/FORMAT.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

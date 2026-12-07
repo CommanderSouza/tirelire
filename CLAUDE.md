@@ -11,5 +11,8 @@ is the contract, and any change to the files or the arithmetic updates it in the
   app with `--data <scratch dir>`.
 - Tax expectations in `tests/tax.rs` use made-up salaries; never put real payslip figures in
   this public repo.
-- Package: `git archive --prefix=tirelire-<ver>/ -o packaging/arch/tirelire-<ver>.tar.gz HEAD`,
-  then `makepkg` in `packaging/arch/`, move the package to `dist/`, delete `src/` and `pkg/`.
+- Package (Rust is not a pacman package, so mise's cargo is used): `git archive
+  --prefix=tirelire-<ver>/ -o packaging/arch/tirelire-<ver>.tar.gz HEAD`, then
+  `PKGDEST=$PWD/dist makepkg -D packaging/arch -Cfd`. Keep the versions in `Cargo.toml` and the
+  PKGBUILD equal; `Cargo.lock` must be committed. Delete the tarball afterwards, and older
+  packages in `dist/`.

@@ -10,10 +10,10 @@ use ratatui::layout::{Position, Rect};
 use ratatui::widgets::TableState;
 
 use crate::budget;
-use crate::data::{Amount, Bill, Card, Data, Entry, EntryKind, Fixed, PayKind, PayRow, trim_float};
+use crate::data::{Amount, Bill, Card, Data, Entry, EntryKind, Fixed, PayKind, PayRow, Vacation, trim_float};
+use crate::date::Date;
 use crate::form::{Field, FieldKind, Form, FormKey};
 use crate::money::Money;
-use crate::tax;
 use crate::ym::Ym;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,6 +37,9 @@ pub enum Target {
     Fixed(usize),
     Spend(usize),
     Month(Ym),
+    /// A computed payroll payment, by its label.
+    Payroll(String),
+    Vacation(usize),
 }
 
 impl Target {
@@ -51,8 +54,8 @@ pub enum Submit {
     Entry { ym: Ym, index: Option<usize> },
     Spend { ym: Ym, card: String, index: Option<usize> },
     Carry { ym: Ym },
-    Bonus { ym: Ym },
-    Thirteenth { ym: Ym },
+    Bonus { ym: Ym, index: Option<usize> },
+    Vacation { index: Option<usize> },
     Pay { index: Option<usize> },
     TemplateBill { index: Option<usize> },
     Card { name: Option<String> },
@@ -69,7 +72,9 @@ pub enum Pending {
     DeleteFixed(usize),
     DeleteCard(String),
     DeleteMonth(Ym),
+    DeleteVacation(usize),
     CreateMonth(Ym),
+    CopyPayslip(Ym),
 }
 
 pub enum Overlay {
@@ -103,7 +108,7 @@ pub struct App {
     /// The month the card tabs show spending for.
     pub card_month: Ym,
     pub focus: usize,
-    pub tables: [TableState; 2],
+    pub tables: [TableState; 3],
     pub overlay: Overlay,
     pub filter: Option<String>,
     pub filtering: bool,
@@ -131,7 +136,7 @@ impl App {
             tab,
             card_month: today,
             focus: 0,
-            tables: [TableState::default(), TableState::default()],
+            tables: [TableState::default(), TableState::default(), TableState::default()],
             overlay: Overlay::None,
             filter: None,
             filtering: false,
@@ -154,7 +159,7 @@ impl App {
                 out.insert(p, t);
             }
         };
-        for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv"] {
+        for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv", "vacations.csv"] {
             add(self.dir.join(f));
         }
         if let Ok(rd) = std::fs::read_dir(self.dir.join(crate::data::MONTHS_DIR)) {
@@ -257,7 +262,7 @@ impl App {
             self.tab = Tab::Overview;
             self.focus = 0;
         }
-        for p in 0..2 {
+        for p in 0..3 {
             self.clamp(p);
         }
     }
@@ -272,7 +277,8 @@ impl App {
     pub fn panels(&self) -> usize {
         match self.tab {
             Tab::Overview | Tab::Month(_) => 1,
-            Tab::Payslip | Tab::Card(_) => 2,
+            Tab::Card(_) => 2,
+            Tab::Payslip => 3,
         }
     }
 
@@ -291,7 +297,8 @@ impl App {
         match (&self.tab, panel) {
             (Tab::Overview, _) => self.overview_months().into_iter().map(Target::Month).collect(),
             (Tab::Payslip, 0) => (0..d.payslip.len()).filter(|&i| self.matches(&d.payslip[i].name)).map(Target::Pay).collect(),
-            (Tab::Payslip, _) => (0..d.bills.len()).filter(|&i| self.matches(&d.bills[i].name)).map(Target::Bill).collect(),
+            (Tab::Payslip, 1) => (0..d.bills.len()).filter(|&i| self.matches(&d.bills[i].name)).map(Target::Bill).collect(),
+            (Tab::Payslip, _) => (0..d.vacations.len()).map(Target::Vacation).collect(),
             (Tab::Card(card), 0) => (0..d.fixed.len())
                 .filter(|&i| d.fixed[i].card == *card && self.matches(&d.fixed[i].name))
                 .map(Target::Fixed)
@@ -316,6 +323,13 @@ impl App {
             (0..entries.len()).filter(|&i| entries[i].kind == k && self.matches(&entries[i].name)).map(Target::Entry).collect()
         };
         let mut income = of(EntryKind::Carry);
+        let pay = budget::month_pay(&self.data, ym);
+        for l in budget::pay_lines(&self.data, ym, &pay) {
+            if self.matches(&l.label) {
+                income.push(Target::Payroll(l.label));
+            }
+        }
+        income.extend(of(EntryKind::Bonus));
         income.extend(of(EntryKind::Income));
         for r in budget::repayments(&self.data, ym, entries) {
             if self.matches(&r.person) {
@@ -357,7 +371,7 @@ impl App {
     }
 
     fn reset_selection(&mut self) {
-        for p in 0..2 {
+        for p in 0..3 {
             self.tables[p] = TableState::default();
             let t = self.targets(p);
             let first = match self.tab {
@@ -455,7 +469,8 @@ impl App {
             KeyCode::PageDown => self.move_sel(10),
             KeyCode::Home => self.jump(false),
             KeyCode::End => self.jump(true),
-            KeyCode::Left | KeyCode::Right if self.panels() == 2 => self.focus = 1 - self.focus,
+            KeyCode::Right if self.panels() > 1 => self.focus = (self.focus + 1) % self.panels(),
+            KeyCode::Left if self.panels() > 1 => self.focus = (self.focus + self.panels() - 1) % self.panels(),
             KeyCode::Char('[') => self.step_month(-1),
             KeyCode::Char(']') => self.step_month(1),
             KeyCode::Char('/') => {
@@ -470,8 +485,14 @@ impl App {
             KeyCode::Enter | KeyCode::Char('e') => self.edit(),
             KeyCode::Char('d') | KeyCode::Delete => self.delete(),
             KeyCode::Char(' ') => self.toggle(),
-            KeyCode::Char('b') => self.month_only(|a, ym| a.bonus_form(ym)),
-            KeyCode::Char('t') => self.month_only(|a, ym| a.thirteenth_form(ym)),
+            KeyCode::Char('b') => self.month_only(|a, ym| a.bonus_form(ym, None)),
+            KeyCode::Char('v') => self.vacation_form(None),
+            KeyCode::Char('p') => self.month_only(|a, ym| {
+                a.overlay = Overlay::Confirm {
+                    message: format!("Use the current payslip for {}?", ym.long()),
+                    action: Pending::CopyPayslip(ym),
+                }
+            }),
             KeyCode::Char('c') => self.month_only(|a, ym| a.carry_form(ym)),
             KeyCode::Char('s') => self.settings_form(),
             KeyCode::Char('X') => self.delete_tab(),
@@ -588,7 +609,8 @@ impl App {
         match self.tab.clone() {
             Tab::Overview => self.new_month_form(),
             Tab::Payslip if self.focus == 0 => self.pay_form(None),
-            Tab::Payslip => self.bill_form(None),
+            Tab::Payslip if self.focus == 1 => self.bill_form(None),
+            Tab::Payslip => self.vacation_form(None),
             Tab::Card(card) if self.focus == 0 => self.fixed_form(card, None),
             Tab::Card(card) => self.spend_form(card, None),
             Tab::Month(ym) => self.entry_form(ym, None),
@@ -610,16 +632,20 @@ impl App {
             }
             (_, Target::Pay(i)) => self.pay_form(Some(i)),
             (_, Target::Bill(i)) => self.bill_form(Some(i)),
+            (_, Target::Vacation(i)) => self.vacation_form(Some(i)),
             (Tab::Card(card), Target::Fixed(i)) => self.fixed_form(card, Some(i)),
             (Tab::Card(card), Target::Spend(i)) => self.spend_form(card, Some(i)),
             (Tab::Month(ym), Target::Entry(i)) => {
-                if self.data.months[&ym][i].kind == EntryKind::Carry {
-                    self.carry_form(ym)
-                } else {
-                    self.entry_form(ym, Some(i))
+                match self.data.months[&ym][i].kind {
+                    EntryKind::Carry => self.carry_form(ym),
+                    EntryKind::Bonus => self.bonus_form(ym, Some(i)),
+                    _ => self.entry_form(ym, Some(i)),
                 }
             }
             (Tab::Month(_), Target::CardBill(card)) => self.set_tab(Tab::Card(card)),
+            (Tab::Month(_), Target::Payroll(_)) => {
+                self.notify("Payroll lines come from the payslip (Payslip tab, p to copy it here) and vacations (v)", Tone::Info)
+            }
             (Tab::Month(_), Target::Repay(_)) => {
                 self.notify("A repayment comes from card charges marked as owed; edit them on the card tab", Tone::Info)
             }
@@ -640,6 +666,7 @@ impl App {
             (_, Target::Pay(i)) => (format!("Delete payslip line {:?}?", self.data.payslip[i].name), Pending::DeletePay(i)),
             (_, Target::Bill(i)) => (format!("Delete bill {:?} from the template?", self.data.bills[i].name), Pending::DeleteBill(i)),
             (_, Target::Fixed(i)) => (format!("Delete {:?}?", self.data.fixed[i].name), Pending::DeleteFixed(i)),
+            (_, Target::Vacation(i)) => (format!("Delete the vacation from {}?", self.data.vacations[i].start.short()), Pending::DeleteVacation(i)),
             _ => return,
         };
         self.overlay = Overlay::Confirm { message, action };
@@ -684,10 +711,21 @@ impl App {
             Pending::DeleteMonth(ym) => {
                 self.change(|d| {
                     d.months.remove(&ym);
+                    d.pays.remove(&ym);
                 });
                 self.set_tab(Tab::Overview);
             }
+            Pending::DeleteVacation(i) => self.change(|d| {
+                d.vacations.remove(i);
+            }),
             Pending::CreateMonth(ym) => self.create_month(ym),
+            Pending::CopyPayslip(ym) => {
+                let rows = self.data.payslip.clone();
+                self.change(|d| {
+                    d.pays.insert(ym, rows);
+                });
+                self.notify(format!("{} now uses the current payslip", ym.long()), Tone::Good);
+            }
         }
         self.clamp(self.focus);
     }
@@ -697,8 +735,10 @@ impl App {
             return self.set_tab(Tab::Month(ym));
         }
         let entries = budget::new_month(&self.data, ym);
+        let rows = self.data.payslip.clone();
         self.change(|d| {
             d.months.insert(ym, entries);
+            d.pays.insert(ym, rows);
         });
         self.set_tab(Tab::Month(ym));
         self.notify(format!("Created {} from the payslip and the bill template", ym.long()), Tone::Good);
@@ -732,6 +772,7 @@ impl App {
             }),
             Target::CardBill(c) => self.change(marker(EntryKind::CardBill, c)),
             Target::Repay(p) => self.change(marker(EntryKind::Repay, p)),
+            Target::Payroll(l) => self.change(marker(EntryKind::Received, l)),
             _ => {}
         }
     }
@@ -817,22 +858,24 @@ impl App {
         self.open("Carried over (empty = last month's FREE)", fields, Submit::Carry { ym });
     }
 
-    fn bonus_form(&mut self, ym: Ym) {
+    fn bonus_form(&mut self, ym: Ym, index: Option<usize>) {
+        let e = index.map(|i| self.data.months[&ym][i].clone());
         let fields = vec![
-            Field::new("Name", FieldKind::Text, "Bonus"),
-            Field::new("Gross", FieldKind::Money { optional: false }, ""),
+            Field::new("Name", FieldKind::Text, e.as_ref().map(|e| e.name.clone()).unwrap_or_else(|| "Bonus".into())),
+            Field::new("Gross", FieldKind::Money { optional: false }, money_field(e.as_ref().and_then(|e| e.amount))),
         ];
-        self.open(format!("Bonus in {} (net after its IRRF)", ym.long()), fields, Submit::Bonus { ym });
+        self.open(format!("Bonus in {} (full value; its tax is taken with the salary)", ym.long()), fields, Submit::Bonus { ym, index });
     }
 
-    fn thirteenth_form(&mut self, ym: Ym) {
-        let p = budget::payslip(&self.data, ym);
+    fn vacation_form(&mut self, index: Option<usize>) {
+        let v = index.map(|i| self.data.vacations[i].clone());
         let fields = vec![
-            Field::new("Part", FieldKind::Choice(vec!["1st", "2nd"]), if ym.month == 12 { "2nd" } else { "1st" }),
-            Field::new("Gross 13º", FieldKind::Money { optional: false }, money_field(Some(p.salary))),
-            Field::new("1st part paid", FieldKind::Money { optional: true }, ""),
+            Field::new("First day", FieldKind::Date, v.as_ref().map(|v| v.start.to_string()).unwrap_or_default()),
+            Field::new("Days", FieldKind::Count, v.as_ref().map(|v| v.days.to_string()).unwrap_or_else(|| "10".into())),
+            Field::new("Days sold", FieldKind::Count, v.as_ref().map(|v| v.sold.to_string()).unwrap_or_default()),
+            Field::new("13º 1st part", FieldKind::AmountOrPercent, v.as_ref().and_then(|v| v.advance13).map(amount_field).unwrap_or_default()),
         ];
-        self.open(format!("13º salary in {}", ym.long()), fields, Submit::Thirteenth { ym });
+        self.open(if index.is_some() { "Edit vacation" } else { "New vacation (13º 1st part: 50%, an amount, or empty)" }, fields, Submit::Vacation { index });
     }
 
     fn settings_form(&mut self) {
@@ -878,7 +921,9 @@ impl App {
                 }
                 let fresh = budget::new_month(&self.data, ym);
                 let created = !self.data.months.contains_key(&ym);
+                let rows = self.data.payslip.clone();
                 self.change(|d| {
+                    d.pays.entry(ym).or_insert(rows);
                     let es = d.months.entry(ym).or_insert(fresh);
                     let e = match index {
                         Some(i) => &mut es[i],
@@ -981,28 +1026,47 @@ impl App {
                     }
                 });
             }
-            Submit::Bonus { ym } => {
-                let gross = money("Gross").unwrap_or_default();
-                let p = budget::payslip(&self.data, ym);
-                let net = tax::bonus_net(gross, p.taxable, p.inss, self.data.settings.dependants, ym);
-                let name = format!("{} (gross {})", if text("Name").is_empty() { "Bonus".into() } else { text("Name") }, gross.plain());
+            Submit::Bonus { ym, index } => {
+                let name = if text("Name").is_empty() { "Bonus".to_string() } else { text("Name") };
+                let gross = money("Gross");
                 self.change(|d| {
-                    let mut e = Entry::new(EntryKind::Income, &name, Some(net));
-                    e.due = Some(30);
-                    d.months.get_mut(&ym).expect("month exists").push(e);
+                    let es = d.months.get_mut(&ym).expect("month exists");
+                    match index {
+                        Some(i) => {
+                            es[i].name = name;
+                            es[i].amount = gross;
+                        }
+                        None => es.push(Entry::new(EntryKind::Bonus, &name, gross)),
+                    }
                 });
-                self.notify(format!("Bonus net {net}: IRRF takes {}", gross - net), Tone::Good);
-            }
-            Submit::Thirteenth { ym } => {
-                let gross = money("Gross 13º").unwrap_or_default();
-                let t = tax::thirteenth(gross, money("1st part paid"), self.data.settings.dependants, ym);
-                let (name, amount) = if f.get("Part") == "1st" { ("13º (1/2)", t.first) } else { ("13º (2/2)", t.second) };
-                self.change(|d| {
-                    d.months.get_mut(&ym).expect("month exists").push(Entry::new(EntryKind::Income, name, Some(amount)));
-                });
-                if f.get("Part") == "2nd" {
-                    self.notify(format!("13º 2nd part {}: INSS {}, IRRF {}, 1st part {}", t.second, t.inss, t.irrf, t.first), Tone::Good);
+                let pay = budget::month_pay(&self.data, ym);
+                if let Some(b) = pay.bonuses.iter().find(|b| Some(b.gross) == gross) {
+                    self.notify(format!("{}: gross {}, net {} (IRRF {})", b.name, b.gross, b.net, b.gross - b.net), Tone::Good);
                 }
+            }
+            Submit::Vacation { index } => {
+                let days: u32 = f.get("Days").parse().unwrap_or(0);
+                let sold: u32 = f.get("Days sold").parse().unwrap_or(0);
+                if !(5..=30).contains(&days) {
+                    return Err("Days: a part has 5 to 30 days".into());
+                }
+                if sold > 10 {
+                    return Err("Days sold: at most 10 (a third of 30)".into());
+                }
+                let v = Vacation {
+                    start: Date::parse(f.get("First day")).expect("validated"),
+                    days,
+                    sold,
+                    advance13: Amount::parse(f.get("13º 1st part")),
+                };
+                self.change(|d| {
+                    match index {
+                        Some(i) => d.vacations[i] = v,
+                        None => d.vacations.push(v),
+                    }
+                    d.vacations.sort_by_key(|v| v.start);
+                });
+                self.notify("Vacation saved: its pay and the shorter salary show in the months it touches", Tone::Good);
             }
             Submit::Settings => {
                 let n = f.get("Dependants").parse().unwrap_or(0);

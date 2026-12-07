@@ -15,6 +15,7 @@ use crate::budget;
 use crate::data::{Amount, EntryKind, PayKind};
 use crate::form::FieldKind;
 use crate::money::Money;
+use crate::payroll;
 use crate::ym::Ym;
 
 // Theme roles (see the TUI guide): blue accent, white quiet text, cyan selection, green good,
@@ -113,8 +114,9 @@ fn draw_tab_bar(f: &mut Frame, app: &mut App, main: Rect) {
             Some(Line::from(vec![Span::styled(format!(" Bill {} ", ym.short()), muted()), Span::styled(format!("{total} "), accent())]))
         }
         Tab::Payslip => {
-            let p = budget::payslip(&app.data, Ym::today());
-            Some(Line::from(vec![Span::styled(" Net ", muted()), Span::styled(format!("{} ", p.net), good())]))
+            let p = payroll::month_pay(&app.data.payslip, app.data.settings.dependants, Ym::today(), &[], &[]);
+            let net = p.advance + p.end;
+            Some(Line::from(vec![Span::styled(" Net ", muted()), Span::styled(format!("{net} "), good())]))
         }
         Tab::Overview => None,
     };
@@ -202,12 +204,24 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
     let Some(entries) = app.data.months.get(&ym).cloned() else { return };
     let totals = budget::all_totals(&app.data).remove(&ym).unwrap_or_default();
     let cards = budget::card_bills(&app.data, ym, &entries);
+    let pay = budget::month_pay(&app.data, ym);
+    let lines_pay = budget::pay_lines(&app.data, ym, &pay);
     let repays = budget::repayments(&app.data, ym, &entries);
     let targets = app.targets(0);
     let rows: Vec<Row> = targets
         .iter()
         .map(|t| match t {
             Target::Header(title) => header_row(title),
+            Target::Payroll(label) => {
+                let l = lines_pay.iter().find(|l| l.label == *label).expect("listed");
+                Row::new(vec![status(l.received), Cell::from(format!("⚙ {}", l.label)), day(l.due), amount_cell(l.amount, Style::new())])
+            }
+            Target::Entry(i) if entries[*i].kind == EntryKind::Bonus => {
+                let e = &entries[*i];
+                let net = pay.bonuses.iter().filter(|b| b.name == e.name && Some(b.gross) == e.amount).map(|b| b.net).next().unwrap_or_default();
+                let name = format!("★ {} (gross {})", e.name, e.amount.unwrap_or_default().plain());
+                Row::new(vec![status(e.paid), Cell::from(name), day(Some(30)), amount_cell(net, Style::new())])
+            }
             Target::Entry(i) => {
                 let e = &entries[*i];
                 let carry = e.kind == EntryKind::Carry;
@@ -238,7 +252,8 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
     let mut lines = vec![
         kv("In", totals.total_in, Style::new()),
         kv("  carried over", totals.carry, muted()),
-        kv("  income", totals.income, muted()),
+        kv("  payroll", totals.pay, muted()),
+        kv("  other income", totals.income, muted()),
         kv("  paid back", totals.repayments, muted()),
         kv("Out", totals.total_out, Style::new()),
         kv("  bills", totals.bills, muted()),
@@ -253,7 +268,61 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
         let after = totals.free - totals.maybe;
         lines.push(kv("FREE if bought", after, signed(after)));
     }
+    let gap = |lines: &mut Vec<Line<'static>>, title: String| {
+        lines.push(Line::from(""));
+        lines.push(Line::styled(title, accent()));
+    };
     match sel {
+        Some(Target::Payroll(label)) if label == "Salary" || label == "Advance" => {
+            gap(&mut lines, format!("Payslip ({} days worked)", 30 - pay.vacation_days));
+            lines.push(kv("  salary", pay.salary_worked, muted()));
+            if pay.earnings != Money::ZERO {
+                lines.push(kv("  other pay", pay.earnings, muted()));
+            }
+            lines.push(kv("  tax-free", pay.taxfree, muted()));
+            lines.push(kv("  INSS", -pay.inss_salary, muted()));
+            if pay.inss_vacation != Money::ZERO {
+                lines.push(kv("  INSS vacation", -pay.inss_vacation, muted()));
+            }
+            let bonus_gross: Money = pay.bonuses.iter().map(|b| b.gross).sum();
+            let bonus_net: Money = pay.bonuses.iter().map(|b| b.net).sum();
+            lines.push(kv("  IRRF", -(pay.irrf - (bonus_gross - bonus_net)), muted()));
+            lines.push(kv("  deductions", -pay.deductions_total(), muted()));
+            lines.push(kv("  advance (15th)", -pay.advance, muted()));
+            if !pay.receipts.is_empty() {
+                let back: Money = pay.receipts.iter().map(|r| r.inss).sum();
+                lines.push(kv("  receipt INSS", back, muted()));
+            }
+        }
+        Some(Target::Payroll(label)) if label.starts_with("Vacation") => {
+            for r in &pay.receipts {
+                gap(&mut lines, format!("Vacation, {} days", r.days));
+                lines.push(kv("  pay + ⅓", r.gross, muted()));
+                lines.push(kv("  INSS", -r.inss, muted()));
+                lines.push(kv("  IRRF", -r.irrf, muted()));
+                if r.abono != Money::ZERO {
+                    lines.push(kv(&format!("  {} days sold", r.sold), r.abono, muted()));
+                }
+            }
+        }
+        Some(Target::Payroll(label)) if label == "13º 2nd part" => {
+            if let Some(t) = pay.thirteenth_second {
+                gap(&mut lines, "13º salary".into());
+                lines.push(kv("  gross", t.gross, muted()));
+                lines.push(kv("  INSS", -t.inss, muted()));
+                lines.push(kv("  IRRF", -t.irrf, muted()));
+                lines.push(kv("  1st part paid", -t.first, muted()));
+            }
+        }
+        Some(Target::Entry(i)) if entries[i].kind == EntryKind::Bonus => {
+            let e = &entries[i];
+            if let Some(b) = pay.bonuses.iter().find(|b| b.name == e.name && Some(b.gross) == e.amount) {
+                gap(&mut lines, b.name.clone());
+                lines.push(kv("  gross", b.gross, muted()));
+                lines.push(kv("  IRRF on it", -(b.gross - b.net), muted()));
+                lines.push(kv("  net", b.net, muted()));
+            }
+        }
         Some(Target::CardBill(c)) => {
             let b = cards.iter().find(|b| b.card == c).expect("listed");
             lines.push(Line::from(""));
@@ -343,9 +412,11 @@ fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
 
 fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
     let ym = Ym::today();
-    let p = budget::payslip(&app.data, ym);
+    let deps = app.data.settings.dependants;
+    let p = payroll::month_pay(&app.data.payslip, deps, ym, &[], &[]);
     let [left, right_area] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
     let [list, summary] = Layout::vertical([Constraint::Min(5), Constraint::Length(12)]).areas(left);
+    let [bills_area, vac_area] = Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(right_area);
 
     let rows: Vec<Row> = app
         .targets(0)
@@ -353,7 +424,12 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|t| {
             let Target::Pay(i) = t else { return Row::new(vec![Cell::from("")]) };
             let row = &app.data.payslip[*i];
-            let line = &p.lines[*i];
+            let value = match row.kind {
+                PayKind::Inss => p.inss_total,
+                PayKind::Irrf => p.irrf,
+                PayKind::Advance => p.advance,
+                _ => row.amount.map(|a| a.of(p.salary)).unwrap_or_default(),
+            };
             let how = match (row.kind, row.amount) {
                 (PayKind::Inss | PayKind::Irrf, _) => "computed".to_string(),
                 (_, Some(Amount::Percent(x))) => format!("{}% of salary", crate::data::trim_float(x)),
@@ -369,7 +445,7 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(row.name.clone()),
                 Cell::from(Span::styled(row.kind.key(), muted())),
                 Cell::from(Span::styled(how, muted())),
-                amount_cell(line.amount, sign),
+                amount_cell(value, sign),
             ])
         })
         .collect();
@@ -377,20 +453,21 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
     let title = Line::from(vec![Span::styled(" ≡ Payslip model ", if app.focus == 0 { accent() } else { muted() }), filter_span(app)]);
     draw_rows(f, app, list, 0, panel(title, app.focus == 0), None, rows, &widths);
 
-    let t13 = crate::tax::thirteenth(p.salary, None, app.data.settings.dependants, Ym::new(ym.year, 12));
+    let t13 = crate::tax::thirteenth(p.salary, None, deps, Ym::new(ym.year, 12));
+    let gross = p.salary + p.earnings + p.taxfree;
     let lines = vec![
-        kv("Gross", p.gross, Style::new()),
-        kv("  INSS", -p.inss, bad()),
+        kv("Gross", gross, Style::new()),
+        kv("  INSS", -p.inss_total, bad()),
         kv("  IRRF", -p.irrf, bad()),
-        kv("  deductions", -p.deductions, bad()),
-        kv("Net", p.net, good().add_modifier(Modifier::BOLD)),
+        kv("  deductions", -p.deductions_total(), bad()),
+        kv("Net", p.advance + p.end, good().add_modifier(Modifier::BOLD)),
         kv("  15th advance", p.advance, muted()),
-        kv("  end of month", p.rest, muted()),
-        Line::from(vec![Span::styled(format!("{:<17}", "Dependants"), Style::new()), Span::styled(format!("{:>18}", app.data.settings.dependants), accent())]),
-        kv("13º 1st / 2nd", t13.first, muted()),
-        kv("", t13.second, muted()),
+        kv("  end of month", p.end, muted()),
+        Line::from(vec![Span::styled(format!("{:<17}", "Dependants"), Style::new()), Span::styled(format!("{:>18}", deps), accent())]),
+        kv("13º 1st part", t13.first, muted()),
+        kv("13º 2nd part", t13.second, muted()),
     ];
-    f.render_widget(Paragraph::new(lines).block(panel(Span::styled(format!(" ⓘ {} tables ", ym.year), muted()), false)), summary);
+    f.render_widget(Paragraph::new(lines).block(panel(Span::styled(format!(" ⓘ A normal month, {} tables ", ym.year), muted()), false)), summary);
 
     let bills: Vec<Row> = app
         .targets(1)
@@ -407,7 +484,36 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
         Span::styled(format!("{} ", total.plain()), muted()),
     ]);
     let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(3), Constraint::Length(11)];
-    draw_rows(f, app, right_area, 1, panel(title, app.focus == 1), None, bills, &widths);
+    draw_rows(f, app, bills_area, 1, panel(title, app.focus == 1), None, bills, &widths);
+
+    let vacs: Vec<Row> = app
+        .targets(2)
+        .iter()
+        .map(|t| {
+            let Target::Vacation(i) = t else { return Row::new(vec![Cell::from("")]) };
+            let v = &app.data.vacations[*i];
+            // Valued with the payslip of the month it was paid in, when that month exists.
+            let rows = budget::pay_rows(&app.data, v.pay_date().ym());
+            let salary = payroll::month_pay(rows, deps, v.pay_date().ym(), &[], &[]).salary;
+            let r = payroll::receipt(v, salary, deps);
+            let extra = match (v.sold, v.advance13.is_some()) {
+                (0, false) => String::new(),
+                (s, false) => format!("{s} sold"),
+                (0, true) => "+13º".into(),
+                (s, true) => format!("{s} sold +13º"),
+            };
+            Row::new(vec![
+                Cell::from(""),
+                Cell::from(format!("{} – {}", v.start.short(), v.end().short())),
+                right(format!("{}d", v.days), muted()),
+                Cell::from(Span::styled(extra, muted())),
+                amount_cell(r.net, Style::new()),
+            ])
+        })
+        .collect();
+    let title = Span::styled(" ☀ Vacations ", if app.focus == 2 { accent() } else { muted() });
+    let widths = [Constraint::Length(0), Constraint::Min(23), Constraint::Length(4), Constraint::Length(12), Constraint::Length(11)];
+    draw_rows(f, app, vac_area, 2, panel(title, app.focus == 2), None, vacs, &widths);
 }
 
 fn draw_overview(f: &mut Frame, app: &mut App, area: Rect) {
@@ -488,6 +594,7 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("e", "edit", KeyCode::Char('e')));
             k.push(("d", "delete", KeyCode::Char('d')));
             k.push(("←→", "panel", KeyCode::Right));
+            k.push(("v", "vacation", KeyCode::Char('v')));
             k.push(("s", "dependants", KeyCode::Char('s')));
         }
         Tab::Card(_) => {
@@ -503,7 +610,7 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("e", "edit", KeyCode::Char('e')));
             k.push(("d", "delete", KeyCode::Char('d')));
             k.push(("b", "bonus", KeyCode::Char('b')));
-            k.push(("t", "13º", KeyCode::Char('t')));
+            k.push(("v", "vacation", KeyCode::Char('v')));
         }
     }
     k.push(("u", "undo", KeyCode::Char('u')));
@@ -540,7 +647,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let groups: [(&str, &[(&str, &str)]); 4] = [
         ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ]", "previous / next month"), ("/", "filter by name, Esc clears")]),
         ("Edit", &[("a", "add here"), ("Enter / e", "edit (Enter on a month in Overview opens it)"), ("d", "delete the line"), ("Space", "paid / received"), ("u", "undo the last change")]),
-        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus (net of its IRRF)"), ("t", "add the 13º (1st or 2nd part)"), ("X", "delete this month or card")]),
+        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("X", "delete this month or card")]),
         ("Setup", &[("C", "new card"), ("s", "dependants (IRRF)"), ("q", "quit")]),
     ];
     let mut lines = Vec::new();
@@ -583,11 +690,7 @@ fn draw_form(f: &mut Frame, app: &mut App, area: Rect) {
     for (i, field) in form.fields.iter().enumerate() {
         let focused = i == form.focus;
         let value = match &field.kind {
-            FieldKind::Choice(opts) => opts
-                .iter()
-                .map(|o| if *o == field.value { format!("[{o}]") } else { format!(" {o} ") })
-                .collect::<Vec<_>>()
-                .join(""),
+            FieldKind::Choice(opts) => format!("‹ {} ›  {}/{}", field.value, field.choice() + 1, opts.len()),
             _ => format!("{}{}", field.value, if focused { "▏" } else { "" }),
         };
         lines.push(Line::from(vec![

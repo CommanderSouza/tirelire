@@ -11,7 +11,7 @@ both must follow this page. Change it together with both apps.
   missing optional columns are allowed; an app must not fail on them.
 - Amounts are plain decimals with a dot and two places: `1234.56`, `-12.00`. Apps show them
   as `R$ 1.234,56`.
-- Months are `YYYY-MM`. Days are `1`–`31`. Empty means "not set".
+- Months are `YYYY-MM`, dates `YYYY-MM-DD`. Days are `1`–`31`. Empty means "not set".
 - Yes/no columns hold `yes` or are empty.
 - Percentages are plain numbers (`50`), meaning percent.
 - Write a file whole: to a temporary file, then rename it over the old one. Write only files
@@ -26,6 +26,7 @@ payslip.csv
 bills.csv
 cards.csv
 fixed.csv
+vacations.csv
 months/YYYY-MM.csv   one per month
 ```
 
@@ -69,9 +70,19 @@ Card charges that repeat. `card,name,amount,start,months,owed_by,share`.
 - `owed_by`: a person who pays it back to the card owner; `share`: the percent they owe
   (empty = 100). Their repayment is income in every month the charge covers.
 
+### vacations.csv
+
+`start,days,sold,advance13`. One row per vacation part (up to three a year, at least 5
+days each).
+
+- `start`: the first day off. `days`: days off. `sold`: days sold back (abono pecuniário,
+  up to 10).
+- `advance13`: the 13º 1st part paid with this vacation: an amount, `50%` of the salary, or
+  empty for none.
+
 ### months/YYYY-MM.csv
 
-A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,share`.
+A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,share,pay`.
 
 | kind | meaning |
 |---|---|
@@ -83,19 +94,26 @@ A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,sha
 | `spend` | the month's own spending on `card`; `owed_by`/`share` as in fixed.csv |
 | `cardbill` | marks the bill of card `name` as paid (`paid` = yes); amount empty |
 | `repay` | marks the repayment of person `name` as received; amount empty |
+| `pay` | the month's own copy of a payslip row: `name`, `amount`, and its kind in `pay` (as in payslip.csv) |
+| `bonus` | a bonus paid with the month's salary; `amount` is the gross |
+| `received` | marks the computed payroll line `name` as received; amount empty |
 
-`paid` means paid for bills and one-offs, received for income.
+`paid` means paid for bills and one-offs, received for income and bonuses.
 
-A new month starts with: a `carry` with no amount, `income` "Advance" (due 15) and
-"Salary" (due 30) with the payslip's figures, and the template's bills. The amounts are
-copied, so later payslip or template changes do not alter existing months.
+A new month starts with: its `pay` rows (a copy of payslip.csv), a `carry` with no amount,
+and the template's bills. Copies, so later payslip or template changes do not alter existing
+months. A month without `pay` rows uses payslip.csv.
+
+Payroll lines are computed from the month's `pay` rows, the vacations and its `bonus` rows,
+and are not stored. Their names, used by `received`: `Advance`, `Salary`, `13º 1st part`,
+`13º 2nd part`, and `Vacation pay (N days from DD/MM/YYYY)`.
 
 ## Month arithmetic
 
 - Card bill of card C in month M = its fixed charges covering M + the `spend` lines of C in M.
 - Repayments in M, per person = Σ (fixed charges covering M owed by them × share)
   + Σ (`spend` lines in M owed by them × share), rounded to the cent.
-- In = carry + income + repayments.
+- In = carry + payroll + income + repayments.
 - Out = bills + one-offs + card bills.
 - FREE = In − Out. "Still to pay" = unpaid bills, one-offs and card bills.
 
@@ -120,5 +138,35 @@ bonuses, a 13º slip).
     cent, not below zero, not above the tax).
 - **Bonuses** (prêmios): no INSS; added to the month's taxable pay. Net = bonus − (IRRF with
   it − IRRF without it).
-- **13º**: 1st part = half the salary, no deductions. 2nd part (December) = 13º − INSS on the
-  13º alone − IRRF on the 13º alone (same two models, no 2026 reduction) − 1st part.
+- **13º**: 1st part = half the salary, no deductions, paid with a vacation that asks for it
+  (`advance13`), else in November. 2nd part (December 20) = 13º − INSS on the 13º alone −
+  IRRF on the 13º alone (same two models, no 2026 reduction) − 1st part.
+
+### A month's payroll
+
+Amounts that are a share of the salary are `salary × n / 30`, rounded to the cent; ⅓ is
+rounded the same way.
+
+- Vacation days in month M: the calendar days of each vacation that fall in M (at most 30).
+  Worked salary = salary × (30 − vacation days) / 30.
+- **Vacation pay** is paid two days before the start, in that day's month, on its own:
+  gross = salary × days / 30 + ⅓; INSS = INSS table on the gross alone; IRRF on the gross
+  alone (gross − its INSS − dependants, simplified alternative, 2026 reduction). Sold days:
+  salary × sold / 30 + ⅓, no INSS or IRRF. Net = gross − INSS − IRRF + sold days pay, plus
+  the 13º 1st part if it comes with it.
+- Month INSS = INSS table on (worked salary + other taxable pay + vacation pay with ⅓ for
+  the vacation days in M). Its vacation share = INSS × vacation part / that base, truncated;
+  the rest is the salary's INSS.
+- IRRF of the month: on worked salary + other taxable pay + bonuses, with the month's INSS
+  less the vacation's share as deduction; that share is the larger of the receipt's INSS
+  and the month's vacation share when the receipt is paid in M.
+- Advance (15th) = its percentage of the worked salary. Percentage deductions and other pay
+  use the full salary.
+- End of month = worked salary + other pay + tax-free pay + bonuses − salary INSS − vacation
+  share of INSS − IRRF − deductions − advance, plus the receipt's INSS when the receipt is
+  paid in M (the payslip charges the final INSS instead).
+- A bonus's net is what it adds to the end of month; several bonuses share it by gross.
+
+Checked against SiDi payslips of 2026-08 to 2026-10 (a vacation split over two months, one
+inside a month): the advance matches exactly, the rest within a few reais (overtime
+averages, which Tirelire does not model).

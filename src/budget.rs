@@ -2,72 +2,62 @@
 
 use std::collections::BTreeMap;
 
-use crate::data::{Amount, Data, Entry, EntryKind, PayKind};
+use crate::data::{Data, Entry, EntryKind, PayRow};
+use crate::payroll::{self, MonthPay};
 use crate::money::Money;
-use crate::tax;
 use crate::ym::Ym;
 
+/// The payslip rows a month uses: its own copy, or the current payslip for a month that has
+/// none (planned months, or files written before copies existed).
+pub fn pay_rows(data: &Data, ym: Ym) -> &[PayRow] {
+    data.pays.get(&ym).map(Vec::as_slice).unwrap_or(&data.payslip)
+}
+
+/// The payroll of month `ym`, with its vacations and bonuses.
+pub fn month_pay(data: &Data, ym: Ym) -> MonthPay {
+    let bonuses: Vec<(String, Money)> = data
+        .months
+        .get(&ym)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.kind == EntryKind::Bonus)
+        .map(|e| (e.name.clone(), e.amount.unwrap_or_default()))
+        .collect();
+    payroll::month_pay(pay_rows(data, ym), data.settings.dependants, ym, &data.vacations, &bonuses)
+}
+
+/// A payroll payment shown in a month: the advance, the end-of-month salary, vacation pay and
+/// the 13º. Bonuses are entries of their own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PayLine {
-    pub name: String,
-    pub kind: PayKind,
+    pub label: String,
     pub amount: Money,
+    pub due: Option<u8>,
+    pub received: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Payslip {
-    pub lines: Vec<PayLine>,
-    pub salary: Money,
-    /// Pay subject to INSS and IRRF.
-    pub taxable: Money,
-    pub gross: Money,
-    pub inss: Money,
-    pub irrf: Money,
-    pub deductions: Money,
-    /// Everything received in the month: gross − INSS − IRRF − deductions.
-    pub net: Money,
-    /// Paid on the 15th.
-    pub advance: Money,
-    /// Paid at the end of the month: net − advance.
-    pub rest: Money,
-}
-
-/// Compute the payslip model for month `ym` (which picks the tax tables).
-pub fn payslip(data: &Data, ym: Ym) -> Payslip {
-    let rows = &data.payslip;
-    let salary: Money = rows
-        .iter()
-        .filter(|r| r.kind == PayKind::Salary)
-        .map(|r| r.amount.map(|a| a.of(Money::ZERO)).unwrap_or_default())
-        .sum();
-    let amount = |a: Option<Amount>| a.map(|a| a.of(salary)).unwrap_or_default();
-    let taxable: Money = salary
-        + rows.iter().filter(|r| r.kind == PayKind::Earning).map(|r| amount(r.amount)).sum::<Money>();
-    let taxfree: Money = rows.iter().filter(|r| r.kind == PayKind::TaxFree).map(|r| amount(r.amount)).sum();
-    let inss = tax::inss(taxable, ym);
-    let irrf = tax::irrf(taxable, inss, data.settings.dependants, ym);
-    let mut deductions = Money::ZERO;
-    let mut advance = Money::ZERO;
-    let lines = rows
-        .iter()
-        .map(|r| {
-            let value = match r.kind {
-                PayKind::Inss => inss,
-                PayKind::Irrf => irrf,
-                PayKind::Salary => salary,
-                _ => amount(r.amount),
-            };
-            match r.kind {
-                PayKind::Deduction => deductions += value,
-                PayKind::Advance => advance += value,
-                _ => {}
-            }
-            PayLine { name: r.name.clone(), kind: r.kind, amount: value }
-        })
-        .collect();
-    let gross = taxable + taxfree;
-    let net = gross - inss - irrf - deductions;
-    Payslip { lines, salary, taxable, gross, inss, irrf, deductions, net, advance, rest: net - advance }
+pub fn pay_lines(data: &Data, ym: Ym, pay: &MonthPay) -> Vec<PayLine> {
+    let entries = data.months.get(&ym).map(Vec::as_slice).unwrap_or(&[]);
+    let received = |label: &str| entries.iter().any(|e| e.kind == EntryKind::Received && e.name == label && e.paid);
+    let mut out = Vec::new();
+    let mut push = |label: String, amount: Money, due: Option<u8>| {
+        if amount != Money::ZERO {
+            out.push(PayLine { received: received(&label), label, amount, due });
+        }
+    };
+    for r in &pay.receipts {
+        push(format!("Vacation pay ({} days from {})", r.days, r.start.short()), r.net, Some(r.start.plus_days(-2).day as u8));
+        push("13º 1st part".into(), r.advance13, Some(r.start.plus_days(-2).day as u8));
+    }
+    push("Advance".into(), pay.advance, Some(15));
+    if let Some(m) = pay.thirteenth_first {
+        push("13º 1st part".into(), m, Some(30));
+    }
+    if let Some(t) = pay.thirteenth_second {
+        push("13º 2nd part".into(), t.second, Some(20));
+    }
+    push("Salary".into(), pay.end, Some(30));
+    out
 }
 
 /// A line of a month's view: stored entries, plus card bills and repayments, which are
@@ -94,9 +84,12 @@ pub struct Repayment {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Totals {
     pub carry: Money,
+    /// Payroll: advance, salary, bonuses, vacation pay, 13º.
+    pub pay: Money,
+    /// Other income lines.
     pub income: Money,
     pub repayments: Money,
-    /// carry + income + repayments.
+    /// carry + pay + income + repayments.
     pub total_in: Money,
     pub bills: Money,
     pub oneoffs: Money,
@@ -175,6 +168,11 @@ pub fn all_totals(data: &Data) -> BTreeMap<Ym, Totals> {
 }
 
 pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals {
+    let pay = {
+        let bonuses: Vec<(String, Money)> =
+            entries.iter().filter(|e| e.kind == EntryKind::Bonus).map(|e| (e.name.clone(), e.amount.unwrap_or_default())).collect();
+        payroll::month_pay(pay_rows(data, ym), data.settings.dependants, ym, &data.vacations, &bonuses).total()
+    };
     let sum = |k: EntryKind| -> Money {
         entries.iter().filter(|e| e.kind == k).map(|e| e.amount.unwrap_or_default()).sum()
     };
@@ -193,10 +191,11 @@ pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals 
     let income = sum(EntryKind::Income);
     let bills = sum(EntryKind::Bill);
     let oneoffs = sum(EntryKind::OneOff);
-    let total_in = carry + income + repay;
+    let total_in = carry + pay + income + repay;
     let total_out = bills + oneoffs + card_total;
     Totals {
         carry,
+        pay,
         income,
         repayments: repay,
         total_in,
@@ -210,19 +209,11 @@ pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals 
     }
 }
 
-/// The entries a new month starts with: an automatic carry, the payslip's advance and rest,
-/// and the bill template. Amounts are copied, so later payslip changes leave it alone.
-pub fn new_month(data: &Data, ym: Ym) -> Vec<Entry> {
-    let p = payslip(data, ym);
+/// The entries a new month starts with: an automatic carry and the bill template. Amounts
+/// are copied, so later template changes leave the month alone. The payslip is copied too
+/// (see `Data::pays`); the payroll lines are computed from that copy.
+pub fn new_month(data: &Data, _ym: Ym) -> Vec<Entry> {
     let mut out = vec![Entry::new(EntryKind::Carry, "Carried over", None)];
-    let mut adv = Entry::new(EntryKind::Income, "Advance", Some(p.advance));
-    adv.due = Some(15);
-    let mut rest = Entry::new(EntryKind::Income, "Salary", Some(p.rest));
-    rest.due = Some(30);
-    if p.advance != Money::ZERO {
-        out.push(adv);
-    }
-    out.push(rest);
     for b in &data.bills {
         let mut e = Entry::new(EntryKind::Bill, &b.name, Some(b.amount));
         e.due = b.due;

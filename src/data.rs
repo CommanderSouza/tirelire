@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::date::Date;
 use crate::money::Money;
 use crate::ym::Ym;
 
@@ -153,6 +154,31 @@ impl Fixed {
     }
 }
 
+/// A vacation: `days` off from `start`, `sold` days sold back (abono pecuniário), and the 13º
+/// 1st part paid with it (`advance13`: an amount, `50%` of the salary, or none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vacation {
+    pub start: Date,
+    pub days: u32,
+    pub sold: u32,
+    pub advance13: Option<Amount>,
+}
+
+impl Vacation {
+    /// Vacation pay comes two days before the vacation starts.
+    pub fn pay_date(&self) -> Date {
+        self.start.plus_days(-2)
+    }
+
+    pub fn days_in(&self, ym: Ym) -> u32 {
+        self.start.overlap(self.days, ym)
+    }
+
+    pub fn end(&self) -> Date {
+        self.start.plus_days(self.days as i64 - 1)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     /// Money left over from the previous month; no amount means "carry its FREE".
@@ -169,10 +195,14 @@ pub enum EntryKind {
     CardBill,
     /// Marks a person's repayment as received (the amount is computed).
     Repay,
+    /// A bonus paid with the month's salary; the amount is the gross.
+    Bonus,
+    /// Marks a computed payroll line (Advance, Salary, Vacation pay, 13º) as received.
+    Received,
 }
 
 impl EntryKind {
-    pub const ALL: [EntryKind; 8] = [
+    pub const ALL: [EntryKind; 10] = [
         EntryKind::Carry,
         EntryKind::Income,
         EntryKind::Bill,
@@ -181,6 +211,8 @@ impl EntryKind {
         EntryKind::Spend,
         EntryKind::CardBill,
         EntryKind::Repay,
+        EntryKind::Bonus,
+        EntryKind::Received,
     ];
 
     pub fn key(self) -> &'static str {
@@ -193,6 +225,8 @@ impl EntryKind {
             EntryKind::Spend => "spend",
             EntryKind::CardBill => "cardbill",
             EntryKind::Repay => "repay",
+            EntryKind::Bonus => "bonus",
+            EntryKind::Received => "received",
         }
     }
 
@@ -240,7 +274,10 @@ pub struct Data {
     pub bills: Vec<Bill>,
     pub cards: Vec<Card>,
     pub fixed: Vec<Fixed>,
+    pub vacations: Vec<Vacation>,
     pub months: BTreeMap<Ym, Vec<Entry>>,
+    /// Each month's own copy of the payslip, taken when the month is created.
+    pub pays: BTreeMap<Ym, Vec<PayRow>>,
 }
 
 impl Default for Data {
@@ -258,7 +295,9 @@ impl Default for Data {
             bills: Vec::new(),
             cards: Vec::new(),
             fixed: Vec::new(),
+            vacations: Vec::new(),
             months: BTreeMap::new(),
+            pays: BTreeMap::new(),
         }
     }
 }
@@ -407,6 +446,23 @@ impl Data {
                 })
                 .collect::<Result<_>>()?;
         }
+        if let Some(t) = Table::read(&dir.join("vacations.csv"))? {
+            data.vacations = t
+                .rows
+                .iter()
+                .map(|r| {
+                    let start = Date::parse(t.get(r, "start"))
+                        .with_context(|| format!("bad start date {:?} in vacations.csv", t.get(r, "start")))?;
+                    let a = t.get(r, "advance13");
+                    Ok(Vacation {
+                        start,
+                        days: t.get(r, "days").parse().unwrap_or(0),
+                        sold: t.get(r, "sold").parse().unwrap_or(0),
+                        advance13: if a.is_empty() { None } else { Some(Amount::parse(a).context("bad advance13 in vacations.csv")?) },
+                    })
+                })
+                .collect::<Result<_>>()?;
+        }
         let mdir = dir.join(MONTHS_DIR);
         if mdir.is_dir() {
             for e in fs::read_dir(&mdir)? {
@@ -418,9 +474,21 @@ impl Data {
                 let Some(ym) = Ym::parse(stem) else { continue };
                 let t = Table::read(&path)?.expect("listed file exists");
                 let what = format!("months/{stem}.csv");
+                let mut pay = Vec::new();
+                for r in t.rows.iter().filter(|r| t.get(r, "kind") == "pay") {
+                    let kind = PayKind::parse(t.get(r, "pay"))
+                        .with_context(|| format!("unknown pay kind {:?} in {what}", t.get(r, "pay")))?;
+                    let a = t.get(r, "amount");
+                    let amount = if a.is_empty() { None } else { Some(Amount::parse(a).with_context(|| format!("bad amount {a:?} in {what}"))?) };
+                    pay.push(PayRow { name: t.get(r, "name").to_string(), kind, amount });
+                }
+                if !pay.is_empty() {
+                    data.pays.insert(ym, pay);
+                }
                 let entries = t
                     .rows
                     .iter()
+                    .filter(|r| t.get(r, "kind") != "pay")
                     .map(|r| {
                         let kind = EntryKind::parse(t.get(r, "kind"))
                             .with_context(|| format!("unknown kind {:?} in {what}", t.get(r, "kind")))?;
@@ -490,13 +558,38 @@ impl Data {
                         .collect(),
                 ),
             ),
+            (
+                "vacations.csv".into(),
+                write_csv(
+                    &["start", "days", "sold", "advance13"],
+                    self.vacations
+                        .iter()
+                        .map(|v| {
+                            vec![
+                                v.start.to_string(),
+                                v.days.to_string(),
+                                v.sold.to_string(),
+                                v.advance13.map(Amount::to_file).unwrap_or_default(),
+                            ]
+                        })
+                        .collect(),
+                ),
+            ),
         ];
         for (ym, entries) in &self.months {
+            let pay_rows = self.pays.get(ym).into_iter().flatten().map(|p| {
+                let mut row = vec![String::new(); 9];
+                row[0] = "pay".into();
+                row[1] = p.name.clone();
+                row[2] = p.amount.map(Amount::to_file).unwrap_or_default();
+                row[8] = p.kind.key().into();
+                row
+            });
             out.push((
                 Path::new(MONTHS_DIR).join(format!("{ym}.csv")),
                 write_csv(
-                    &["kind", "name", "amount", "due", "paid", "card", "owed_by", "share"],
-                    entries
+                    &["kind", "name", "amount", "due", "paid", "card", "owed_by", "share", "pay"],
+                    pay_rows.chain(entries
                         .iter()
                         .map(|e| {
                             vec![
@@ -508,8 +601,9 @@ impl Data {
                                 e.card.clone(),
                                 e.owed_by.clone(),
                                 pct_str(e.share),
+                                String::new(),
                             ]
-                        })
+                        }))
                         .collect(),
                 ),
             ));

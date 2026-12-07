@@ -75,6 +75,8 @@ fn month_totals_count_card_bills_and_repayments() {
 
     let all = budget::all_totals(&d);
     let t = &all[&dec];
+    // No payslip set: payroll is zero, so In is the income line plus repayments.
+    assert_eq!(t.pay, Money::ZERO);
     assert_eq!(t.total_in, m("5130"));
     assert_eq!(t.total_out, m("850"));
     assert_eq!(t.free, m("4280"));
@@ -92,7 +94,7 @@ fn files_round_trip_and_only_changes_are_written() {
     let dir = tempfile::tempdir().unwrap();
     let d = sample();
     let first = d.save(dir.path()).unwrap();
-    assert_eq!(first.len(), 7);
+    assert_eq!(first.len(), 8);
     assert_eq!(Data::load(dir.path()).unwrap(), d);
     assert!(d.save(dir.path()).unwrap().is_empty());
 
@@ -106,21 +108,19 @@ fn files_round_trip_and_only_changes_are_written() {
 }
 
 #[test]
-fn new_month_copies_payslip_and_template() {
+fn new_month_copies_the_template_and_payroll_is_computed() {
     let mut d = Data::default();
     d.payslip[0].amount = Some(tirelire::data::Amount::Fixed(m("5000")));
     d.bills.push(tirelire::data::Bill { name: "Water".into(), amount: m("100"), due: Some(5) });
-    let e = budget::new_month(&d, Ym::new(2026, 12));
+    let ym = Ym::new(2026, 10);
+    let e = budget::new_month(&d, ym);
     let kinds: Vec<_> = e.iter().map(|e| (e.kind, e.name.as_str(), e.amount)).collect();
-    let p = budget::payslip(&d, Ym::new(2026, 12));
-    assert_eq!(p.advance, m("2000"));
-    assert_eq!(
-        kinds,
-        vec![
-            (EntryKind::Carry, "Carried over", None),
-            (EntryKind::Income, "Advance", Some(m("2000"))),
-            (EntryKind::Income, "Salary", Some(p.rest)),
-            (EntryKind::Bill, "Water", Some(m("100"))),
-        ]
-    );
+    assert_eq!(kinds, vec![(EntryKind::Carry, "Carried over", None), (EntryKind::Bill, "Water", Some(m("100")))]);
+    d.months.insert(ym, e);
+    let pay = budget::month_pay(&d, ym);
+    let lines: Vec<_> = budget::pay_lines(&d, ym, &pay).into_iter().map(|l| (l.label, l.amount)).collect();
+    assert_eq!(lines, vec![("Advance".to_string(), m("2000")), ("Salary".to_string(), pay.end)]);
+    let t = &budget::all_totals(&d)[&ym];
+    assert_eq!(t.pay, m("2000") + pay.end);
+    assert_eq!(t.free, t.pay - m("100"));
 }

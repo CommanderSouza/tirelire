@@ -17,6 +17,8 @@ pub enum FieldKind {
     Percent,
     /// `YYYY-MM`.
     Month,
+    /// `YYYY-MM-DD`.
+    Date,
     /// An amount or a percentage of the salary (`5%`).
     AmountOrPercent,
     Choice(Vec<&'static str>),
@@ -63,6 +65,7 @@ impl Field {
                 !v.is_empty() && !v.trim_end_matches('%').replace(',', ".").parse::<f64>().is_ok_and(|p| (0.0..=100.0).contains(&p))
             }
             FieldKind::Month => Ym::parse(v).is_none(),
+            FieldKind::Date => crate::date::Date::parse(v).is_none(),
             FieldKind::AmountOrPercent => !v.is_empty() && crate::data::Amount::parse(v).is_none(),
         };
         bad.then(|| format!("{}: check the value", self.label))
@@ -77,6 +80,7 @@ impl Field {
             FieldKind::Count => "number, or empty",
             FieldKind::Percent => "percent, empty = 100",
             FieldKind::Month => "YYYY-MM",
+            FieldKind::Date => "YYYY-MM-DD",
             FieldKind::AmountOrPercent => "amount or 5%",
             FieldKind::Choice(_) => "←/→ to change",
         }

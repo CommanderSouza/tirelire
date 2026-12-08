@@ -1,0 +1,6 @@
+kind,name,amount,due,paid,card,owed_by,share,pay
+carry,Carried over,,,,,,,
+bill,Rent,2000.00,5,,,,,
+spend,Groceries,812.34,,,Card A,,,
+spend,Dinner,120.00,,,Card A,Ann,50,
+received,Advance,,,yes,,,,

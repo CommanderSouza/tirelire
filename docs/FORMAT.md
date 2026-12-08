@@ -17,6 +17,10 @@ both must follow this page. Change it together with both apps.
 - Write a file whole: to a temporary file, then rename it over the old one. Write only files
   whose contents changed, so the sync moves as little as possible.
 - Reload when a file changes on disk.
+- Test vectors: `testdata/data` is a made-up folder in canonical form (written back, it does
+  not change) and `testdata/expected.csv` holds what the terminal app computes from it. Both
+  apps check them; after a deliberate rule change, regenerate them with
+  `TIRELIRE_BLESS=1 cargo test --test vectors` and copy `testdata/` to the Android repo.
 
 ## Files
 

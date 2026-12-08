@@ -1,0 +1,11 @@
+kind,name,amount,due,paid,card,owed_by,share,pay
+carry,Carried over,,,,,,,
+bonus,Bonus,6000.00,,,,,,
+bonus,Prize,1500.00,,,,,,
+income,Sold the old desk,350.00,,yes,,,,
+bill,Rent,2000.00,5,yes,,,,
+bill,Power,300.00,20,,,,,
+maybe,New phone,2500.00,,,,,,
+spend,Trip,1999.99,,,Card B,Bob,,
+cardbill,Card A,,,yes,,,,
+repay,Ann,,,yes,,,,

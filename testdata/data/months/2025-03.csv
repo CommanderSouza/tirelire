@@ -1,0 +1,8 @@
+kind,name,amount,due,paid,card,owed_by,share,pay
+pay,Salary,8000.00,,,,,,salary
+pay,INSS,,,,,,,inss
+pay,IRRF,,,,,,,irrf
+pay,Advance,40%,,,,,,advance
+carry,Carried over,1500.00,,,,,,
+bill,Rent,2000.00,5,yes,,,,
+oneoff,Glasses,450.00,,,,,,

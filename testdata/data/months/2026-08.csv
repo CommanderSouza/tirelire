@@ -1,0 +1,4 @@
+kind,name,amount,due,paid,card,owed_by,share,pay
+carry,Carried over,,,,,,,
+bill,Rent,2100.00,5,,,,,
+oneoff,"Gift, birthday",80.00,,,,,,

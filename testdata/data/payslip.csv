@@ -1,0 +1,10 @@
+name,kind,amount
+Salary,salary,9000.00
+Bank hours,earning,300.00
+Childcare aid,taxfree,500.00
+Remote aid,taxfree,1%
+INSS,inss,
+IRRF,irrf,
+Pension,deduction,5%
+Health co-pay,deduction,20.00
+Advance,advance,40%

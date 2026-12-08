@@ -21,7 +21,8 @@ pub enum Tab {
     Overview,
     Payslip,
     Card(String),
-    Month(Ym),
+    /// One month at a time: `App::month`, changed with `[`/`]`.
+    Month,
 }
 
 /// What a row of a list stands for.
@@ -105,8 +106,8 @@ pub struct App {
     pub data: Data,
     undo: Vec<Data>,
     pub tab: Tab,
-    /// The month the card tabs show spending for.
-    pub card_month: Ym,
+    /// The month the Month and card tabs show.
+    pub month: Ym,
     pub focus: usize,
     pub tables: [TableState; 3],
     pub overlay: Overlay,
@@ -124,17 +125,17 @@ impl App {
     pub fn new(dir: PathBuf) -> Result<App> {
         let data = Data::load(&dir)?;
         let today = Ym::today();
-        let tab = if data.months.contains_key(&today) {
-            Tab::Month(today)
+        let (tab, month) = if data.months.contains_key(&today) {
+            (Tab::Month, today)
         } else {
-            data.months.keys().next_back().map(|m| Tab::Month(*m)).unwrap_or(Tab::Overview)
+            data.months.keys().next_back().map(|m| (Tab::Month, *m)).unwrap_or((Tab::Overview, today))
         };
         let mut app = App {
             dir,
             data,
             undo: Vec::new(),
             tab,
-            card_month: today,
+            month,
             focus: 0,
             tables: [TableState::default(), TableState::default(), TableState::default()],
             overlay: Overlay::None,
@@ -232,9 +233,8 @@ impl App {
     // ------------------------------------------------------------------ tabs
 
     pub fn tabs(&self) -> Vec<Tab> {
-        let mut t = vec![Tab::Overview, Tab::Payslip];
+        let mut t = vec![Tab::Overview, Tab::Month, Tab::Payslip];
         t.extend(self.data.cards.iter().map(|c| Tab::Card(c.name.clone())));
-        t.extend(self.data.months.keys().map(|m| Tab::Month(*m)));
         t
     }
 
@@ -243,7 +243,7 @@ impl App {
             Tab::Overview => "Overview".into(),
             Tab::Payslip => "Payslip".into(),
             Tab::Card(name) => name.clone(),
-            Tab::Month(ym) => ym.short(),
+            Tab::Month => "Month".into(),
         }
     }
 
@@ -276,7 +276,7 @@ impl App {
 
     pub fn panels(&self) -> usize {
         match self.tab {
-            Tab::Overview | Tab::Month(_) => 1,
+            Tab::Overview | Tab::Month => 1,
             Tab::Card(_) => 2,
             Tab::Payslip => 3,
         }
@@ -305,7 +305,7 @@ impl App {
                 .collect(),
             (Tab::Card(card), _) => d
                 .months
-                .get(&self.card_month)
+                .get(&self.month)
                 .map(|es| {
                     (0..es.len())
                         .filter(|&i| es[i].kind == EntryKind::Spend && es[i].card == *card && self.matches(&es[i].name))
@@ -313,7 +313,7 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default(),
-            (Tab::Month(ym), _) => self.month_targets(*ym),
+            (Tab::Month, _) => self.month_targets(self.month),
         }
     }
 
@@ -473,6 +473,7 @@ impl App {
             KeyCode::Left if self.panels() > 1 => self.focus = (self.focus + self.panels() - 1) % self.panels(),
             KeyCode::Char('[') => self.step_month(-1),
             KeyCode::Char(']') => self.step_month(1),
+            KeyCode::Char('t') => self.this_month(),
             KeyCode::Char('/') => {
                 self.filtering = true;
                 self.filter = Some(String::new());
@@ -500,30 +501,57 @@ impl App {
         }
     }
 
+    /// The month of the Month tab, when it is created.
+    fn created_month(&self) -> Option<Ym> {
+        (self.tab == Tab::Month && self.data.months.contains_key(&self.month)).then_some(self.month)
+    }
+
     fn month_only(&mut self, f: impl FnOnce(&mut App, Ym)) {
-        if let Tab::Month(ym) = self.tab {
-            f(self, ym)
+        match self.created_month() {
+            Some(ym) => f(self, ym),
+            None if self.tab == Tab::Month => self.ask_create(self.month),
+            None => {}
         }
     }
 
-    /// `[`/`]`: the previous or next month tab, or the spending month on a card tab.
+    fn ask_create(&mut self, ym: Ym) {
+        self.overlay = Overlay::Confirm { message: format!("Create {}?", ym.long()), action: Pending::CreateMonth(ym) };
+    }
+
+    /// Show a month on the Month tab.
+    fn open_month(&mut self, ym: Ym) {
+        self.month = ym;
+        self.set_tab(Tab::Month);
+        self.filter = None;
+        self.reset_selection();
+    }
+
+    /// `[`/`]`: the previous or next month on the Month and card tabs.
     fn step_month(&mut self, step: i64) {
         match self.tab {
             Tab::Card(_) => {
-                self.card_month = self.card_month.plus(step);
+                self.month = self.month.plus(step);
                 self.tables[1] = TableState::default();
                 self.clamp(1);
             }
-            Tab::Month(ym) => {
-                let months: Vec<Ym> = self.data.months.keys().copied().collect();
-                if let Some(i) = months.iter().position(|m| *m == ym) {
-                    let j = i as i64 + step;
-                    if j >= 0 && (j as usize) < months.len() {
-                        self.set_tab(Tab::Month(months[j as usize]));
-                    }
-                }
+            Tab::Month => {
+                self.month = self.month.plus(step);
+                self.reset_selection();
             }
             _ => {}
+        }
+    }
+
+    /// `t`: back to the current month; outside a card tab it opens the Month tab.
+    fn this_month(&mut self) {
+        let today = Ym::today();
+        match self.tab {
+            Tab::Card(_) => {
+                self.month = today;
+                self.tables[1] = TableState::default();
+                self.clamp(1);
+            }
+            _ => self.open_month(today),
         }
     }
 
@@ -613,21 +641,21 @@ impl App {
             Tab::Payslip => self.vacation_form(None),
             Tab::Card(card) if self.focus == 0 => self.fixed_form(card, None),
             Tab::Card(card) => self.spend_form(card, None),
-            Tab::Month(ym) => self.entry_form(ym, None),
+            Tab::Month => self.month_only(|a, ym| a.entry_form(ym, None)),
         }
     }
 
     fn edit(&mut self) {
+        if self.tab == Tab::Month && self.created_month().is_none() {
+            return self.ask_create(self.month);
+        }
         let Some(t) = self.selected() else { return };
         match (self.tab.clone(), t) {
             (Tab::Overview, Target::Month(ym)) => {
                 if self.data.months.contains_key(&ym) {
-                    self.set_tab(Tab::Month(ym));
+                    self.open_month(ym);
                 } else {
-                    self.overlay = Overlay::Confirm {
-                        message: format!("Create {}?", ym.long()),
-                        action: Pending::CreateMonth(ym),
-                    };
+                    self.ask_create(ym);
                 }
             }
             (_, Target::Pay(i)) => self.pay_form(Some(i)),
@@ -635,18 +663,19 @@ impl App {
             (_, Target::Vacation(i)) => self.vacation_form(Some(i)),
             (Tab::Card(card), Target::Fixed(i)) => self.fixed_form(card, Some(i)),
             (Tab::Card(card), Target::Spend(i)) => self.spend_form(card, Some(i)),
-            (Tab::Month(ym), Target::Entry(i)) => {
+            (Tab::Month, Target::Entry(i)) => {
+                let ym = self.month;
                 match self.data.months[&ym][i].kind {
                     EntryKind::Carry => self.carry_form(ym),
                     EntryKind::Bonus => self.bonus_form(ym, Some(i)),
                     _ => self.entry_form(ym, Some(i)),
                 }
             }
-            (Tab::Month(_), Target::CardBill(card)) => self.set_tab(Tab::Card(card)),
-            (Tab::Month(_), Target::Payroll(_)) => {
+            (Tab::Month, Target::CardBill(card)) => self.set_tab(Tab::Card(card)),
+            (Tab::Month, Target::Payroll(_)) => {
                 self.notify("Payroll lines come from the payslip (Payslip tab, p to copy it here) and vacations (v)", Tone::Info)
             }
-            (Tab::Month(_), Target::Repay(_)) => {
+            (Tab::Month, Target::Repay(_)) => {
                 self.notify("A repayment comes from card charges marked as owed; edit them on the card tab", Tone::Info)
             }
             _ => {}
@@ -656,12 +685,9 @@ impl App {
     fn delete(&mut self) {
         let Some(t) = self.selected() else { return };
         let (message, action) = match (&self.tab, t) {
-            (Tab::Month(ym), Target::Entry(i)) => {
-                (format!("Delete {:?}?", self.data.months[ym][i].name), Pending::DeleteEntry { ym: *ym, index: i })
-            }
-            (Tab::Card(_), Target::Spend(i)) => (
-                format!("Delete {:?}?", self.data.months[&self.card_month][i].name),
-                Pending::DeleteEntry { ym: self.card_month, index: i },
+            (Tab::Month, Target::Entry(i)) | (Tab::Card(_), Target::Spend(i)) => (
+                format!("Delete {:?}?", self.data.months[&self.month][i].name),
+                Pending::DeleteEntry { ym: self.month, index: i },
             ),
             (_, Target::Pay(i)) => (format!("Delete payslip line {:?}?", self.data.payslip[i].name), Pending::DeletePay(i)),
             (_, Target::Bill(i)) => (format!("Delete bill {:?} from the template?", self.data.bills[i].name), Pending::DeleteBill(i)),
@@ -679,7 +705,9 @@ impl App {
                 format!("Delete card {c:?} with its fixed charges? Its spending stays in the months."),
                 Pending::DeleteCard(c.clone()),
             ),
-            Tab::Month(ym) => (format!("Delete {} and everything in it?", ym.long()), Pending::DeleteMonth(*ym)),
+            Tab::Month if self.data.months.contains_key(&self.month) => {
+                (format!("Delete {} and everything in it?", self.month.long()), Pending::DeleteMonth(self.month))
+            }
             _ => return,
         };
         self.overlay = Overlay::Confirm { message, action };
@@ -713,7 +741,7 @@ impl App {
                     d.months.remove(&ym);
                     d.pays.remove(&ym);
                 });
-                self.set_tab(Tab::Overview);
+                self.reset_selection();
             }
             Pending::DeleteVacation(i) => self.change(|d| {
                 d.vacations.remove(i);
@@ -732,7 +760,7 @@ impl App {
 
     fn create_month(&mut self, ym: Ym) {
         if self.data.months.contains_key(&ym) {
-            return self.set_tab(Tab::Month(ym));
+            return self.open_month(ym);
         }
         let entries = budget::new_month(&self.data, ym);
         let rows = self.data.payslip.clone();
@@ -740,16 +768,13 @@ impl App {
             d.months.insert(ym, entries);
             d.pays.insert(ym, rows);
         });
-        self.set_tab(Tab::Month(ym));
+        self.open_month(ym);
         self.notify(format!("Created {} from the payslip and the bill template", ym.long()), Tone::Good);
     }
 
     fn toggle(&mut self) {
         let Some(t) = self.selected() else { return };
-        let ym = match self.tab {
-            Tab::Month(ym) => ym,
-            _ => return,
-        };
+        let Some(ym) = self.created_month() else { return };
         let marker = |kind: EntryKind, name: String| {
             move |d: &mut Data| {
                 let es = d.months.get_mut(&ym).expect("month exists");
@@ -797,7 +822,7 @@ impl App {
     }
 
     fn spend_form(&mut self, card: String, index: Option<usize>) {
-        let ym = self.card_month;
+        let ym = self.month;
         let e = index.map(|i| self.data.months[&ym][i].clone());
         let fields = vec![
             Field::new("Name", FieldKind::Text, e.as_ref().map(|e| e.name.clone()).unwrap_or_default()),
@@ -813,7 +838,7 @@ impl App {
         let fields = vec![
             Field::new("Name", FieldKind::Text, f.as_ref().map(|f| f.name.clone()).unwrap_or_default()),
             Field::new("Amount", FieldKind::Money { optional: false }, money_field(f.as_ref().map(|f| f.amount))),
-            Field::new("First month", FieldKind::Month, f.as_ref().map(|f| f.start).unwrap_or(self.card_month).to_string()),
+            Field::new("First month", FieldKind::Month, f.as_ref().map(|f| f.start).unwrap_or(self.month).to_string()),
             Field::new("Instalments", FieldKind::Count, f.as_ref().and_then(|f| f.months).map(|m| m.to_string()).unwrap_or_default()),
             Field::new("Owed by", FieldKind::Text, f.as_ref().map(|f| f.owed_by.clone()).unwrap_or_default()),
             Field::new("Share %", FieldKind::Percent, f.as_ref().and_then(|f| f.share).map(trim_float).unwrap_or_default()),

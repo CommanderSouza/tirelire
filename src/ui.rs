@@ -75,7 +75,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Tab::Overview => draw_overview(f, app, inner),
         Tab::Payslip => draw_payslip(f, app, inner),
         Tab::Card(card) => draw_card(f, app, inner, &card),
-        Tab::Month(ym) => draw_month(f, app, inner, ym),
+        Tab::Month => {
+            let ym = app.month;
+            draw_month(f, app, inner, ym)
+        }
     }
 
     draw_notice(f, app, notice);
@@ -102,12 +105,15 @@ fn draw_tab_bar(f: &mut Frame, app: &mut App, main: Rect) {
     x += name.width() as u16;
 
     let right = match &app.tab {
-        Tab::Month(ym) => {
-            let t = budget::all_totals(&app.data).remove(ym).unwrap_or_default();
-            Some(Line::from(vec![Span::styled(" FREE ", muted()), Span::styled(format!("{} ", t.free), signed(t.free))]))
-        }
+        Tab::Month => match budget::all_totals(&app.data).remove(&app.month) {
+            Some(t) => Some(Line::from(vec![
+                Span::styled(format!(" {} FREE ", app.month.short()), muted()),
+                Span::styled(format!("{} ", t.free), signed(t.free)),
+            ])),
+            None => Some(Line::styled(format!(" {} ", app.month.short()), muted())),
+        },
         Tab::Card(card) => {
-            let ym = app.card_month;
+            let ym = app.month;
             let empty = Vec::new();
             let entries = app.data.months.get(&ym).unwrap_or(&empty);
             let total = budget::card_bills(&app.data, ym, entries).into_iter().find(|b| b.card == *card).map(|b| b.total).unwrap_or_default();
@@ -201,7 +207,17 @@ fn day(d: Option<u8>) -> Cell<'static> {
 }
 
 fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
-    let Some(entries) = app.data.months.get(&ym).cloned() else { return };
+    let Some(entries) = app.data.months.get(&ym).cloned() else {
+        let title = Span::styled(format!(" ≡ {} ", ym.long()), accent());
+        let lines = vec![
+            Line::from(""),
+            Line::from(format!(" {} is not created yet.", ym.long())),
+            Line::styled(" a or Enter creates it from the payslip and the bill template.", muted()),
+            Line::styled(" [ ] change the month, t goes back to the current one.", muted()),
+        ];
+        f.render_widget(Paragraph::new(lines).block(panel(title, true)), area);
+        return;
+    };
     let totals = budget::all_totals(&app.data).remove(&ym).unwrap_or_default();
     let cards = budget::card_bills(&app.data, ym, &entries);
     let pay = budget::month_pay(&app.data, ym);
@@ -356,7 +372,7 @@ fn filter_span(app: &App) -> Span<'static> {
 }
 
 fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
-    let ym = app.card_month;
+    let ym = app.month;
     let [left, right_area] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
     let fixed_rows: Vec<Row> = app
         .targets(0)
@@ -604,14 +620,22 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("d", "delete", KeyCode::Char('d')));
             k.push(("←→", "panel", KeyCode::Right));
             k.push(("[ ]", "month", KeyCode::Char(']')));
+            k.push(("t", "today", KeyCode::Char('t')));
         }
-        Tab::Month(_) => {
+        Tab::Month if !app.data.months.contains_key(&app.month) => {
+            k.push(("Enter", "create", KeyCode::Enter));
+            k.push(("[ ]", "month", KeyCode::Char(']')));
+            k.push(("t", "today", KeyCode::Char('t')));
+        }
+        Tab::Month => {
             k.push(("a", "add", KeyCode::Char('a')));
             k.push(("Space", "paid", KeyCode::Char(' ')));
             k.push(("e", "edit", KeyCode::Char('e')));
             k.push(("d", "delete", KeyCode::Char('d')));
             k.push(("b", "bonus", KeyCode::Char('b')));
             k.push(("v", "vacation", KeyCode::Char('v')));
+            k.push(("[ ]", "month", KeyCode::Char(']')));
+            k.push(("t", "today", KeyCode::Char('t')));
         }
     }
     k.push(("u", "undo", KeyCode::Char('u')));
@@ -646,9 +670,9 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 fn draw_help(f: &mut Frame, area: Rect) {
     let groups: [(&str, &[(&str, &str)]); 4] = [
-        ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ]", "previous / next month"), ("/", "filter by name, Esc clears")]),
+        ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ] / t", "previous / next month / current month"), ("/", "filter by name, Esc clears")]),
         ("Edit", &[("a", "add here"), ("Enter / e", "edit (Enter on a month in Overview opens it)"), ("d", "delete the line"), ("Space", "paid / received"), ("u", "undo the last change")]),
-        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("X", "delete this month or card")]),
+        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("X", "delete the shown month, or the card")]),
         ("Setup", &[("C", "new card"), ("s", "dependants (IRRF)"), ("q", "quit")]),
     ];
     let mut lines = Vec::new();

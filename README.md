@@ -19,7 +19,8 @@ sync tool can share them with other devices.
   INSS as payroll does, and pays the 13º 1st part with it when asked.
 - **Bonuses and the 13º**: enter a bonus at its full value and the month's tax takes its
   cut; the 13º 2nd part appears in December by itself.
-- **One tab per month**: income starts from the payslip, bills from a template, and each month
+- **Months**: one Month tab shows a month at a time (`[` `]` move, `t` goes back to the
+  current month). Income starts from the payslip, bills from a template, and each month
   keeps its own figures, so a raise changes only the months it applies to. Mark lines paid,
   add one-off payments and "maybe" purchases that stay out of the total, carry the previous
   month's leftover.
@@ -44,7 +45,7 @@ change and reloads when the files change on disk. The file format is in
 [docs/FORMAT.md](docs/FORMAT.md).
 
 Keys: `Tab` and `1`–`9` switch tabs, `a` adds, `Enter` edits, `d` deletes, `Space` marks paid,
-`n` creates a month, `b` adds a bonus, `v` a vacation, `C` a card, `[` `]` change month, `u` undoes, `?` lists the rest.
+`n` creates a month, `b` adds a bonus, `v` a vacation, `C` a card, `[` `]` change month, `t` returns to the current month, `u` undoes, `?` lists the rest.
 
 ## Build
 

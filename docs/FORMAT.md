@@ -31,6 +31,7 @@ bills.csv
 cards.csv
 fixed.csv
 vacations.csv
+savings.csv
 months/YYYY-MM.csv   one per month
 ```
 
@@ -86,13 +87,20 @@ days each).
 - `advance13`: the 13º 1st part paid with this vacation: an amount, `50%` of the salary, or
   empty for none.
 
+### savings.csv
+
+`month,amount,note`. Money put into savings by hand (positive) or taken out (negative).
+Closing a month saves through its `close` line, not here.
+
+Savings = Σ the `close` amounts of all months + Σ `amount` here.
+
 ### months/YYYY-MM.csv
 
 A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,share,pay`.
 
 | kind | meaning |
 |---|---|
-| `carry` | money carried over; empty amount = the previous month's FREE (0 if that month does not exist) |
+| `carry` | money carried over; empty amount = the previous month's FREE less what it saved when closed (0 if that month does not exist) |
 | `income` | money received |
 | `bill` | a recurring bill (copied from the template) |
 | `oneoff` | a one-off payment |
@@ -103,12 +111,37 @@ A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,sha
 | `pay` | the month's own copy of a payslip row: `name`, `amount`, and its kind in `pay` (as in payslip.csv) |
 | `bonus` | a bonus paid with the month's salary; `amount` is the gross |
 | `received` | marks the computed payroll line `name` as received; amount empty |
+| `close` | the month is closed; `amount` is what went to savings (`0.00` for nothing) |
+| `frozen` | a computed line written down when the month was closed; its sort in `pay` (see below) |
 
 `paid` means paid for bills and one-offs, received for income and bonuses.
 
 A new month starts with: its `pay` rows (a copy of payslip.csv), a `carry` with no amount,
 and the template's bills. Copies, so later payslip or template changes do not alter existing
 months. A month without `pay` rows uses payslip.csv.
+
+### Closed months
+
+A month with a `close` line is closed. Closing writes down every computed line as a `frozen`
+line, with `name`, `amount`, `due` and `paid` as they were, and its sort in the `pay` column:
+
+| `pay` | `name` | `amount` |
+|---|---|---|
+| `carry` | `Carried over` | the carry |
+| `payroll` | the payroll line's name (`Advance`, `Salary`, ...) | its amount |
+| `bonus` | the bonus's name, in the order of the `bonus` lines | its net |
+| `cardbill` | the card (only cards with a bill) | the bill |
+| `repay` | the person | the repayment |
+
+A closed month takes its carry, payroll, bonus nets, card bills and repayments from its
+`frozen` lines alone, so later changes to the payslip, tax tables, vacations, cards or the
+previous month never change it. Its other lines (`pay`, `bonus`, `received`, `spend`,
+`cardbill`, `repay`) stay in the file, unused while it is closed. A card bill's spending is
+still the sum of its `spend` lines; its fixed part is the bill less that spending.
+
+Apps do not change a closed month. Reopening removes its `close` and `frozen` lines, and with
+them its savings. When closing, the amount saved is between 0 and FREE (0 when FREE is
+negative); the rest carries over to the next month through its automatic carry.
 
 Payroll lines are computed from the month's `pay` rows, the vacations and its `bonus` rows,
 and are not stored. Their names, used by `received`: `Advance`, `Salary`, `13º 1st part`,
@@ -123,6 +156,8 @@ and are not stored. Their names, used by `received`: `Advance`, `Salary`, `13º 
 - In = carry + payroll + income + repayments.
 - Out = bills + one-offs + card bills.
 - FREE = In − Out. "Still to pay" = unpaid bills, one-offs and card bills.
+- A closed month: the same sums, with its carry, payroll, bonus nets, card bills and
+  repayments taken from its `frozen` lines.
 
 ## Payroll (Brazil, CLT)
 

@@ -107,7 +107,7 @@ fn files_round_trip_and_only_changes_are_written() {
     let dir = tempfile::tempdir().unwrap();
     let d = sample();
     let first = d.save(dir.path()).unwrap();
-    assert_eq!(first.len(), 8);
+    assert_eq!(first.len(), 9);
     assert_eq!(Data::load(dir.path()).unwrap(), d);
     assert!(d.save(dir.path()).unwrap().is_empty());
 
@@ -136,4 +136,37 @@ fn new_month_copies_the_template_and_payroll_is_computed() {
     let t = &budget::all_totals(&d)[&ym];
     assert_eq!(t.pay, m("2000") + pay.end);
     assert_eq!(t.free, t.pay - m("100"));
+}
+
+#[test]
+fn a_closed_month_keeps_its_figures_and_saves_part_of_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = sample();
+    let dec = Ym::new(2026, 12);
+    let jan = Ym::new(2027, 1);
+    let before = budget::all_totals(&d);
+    budget::close(&mut d, dec, m("1000"));
+    let all = budget::all_totals(&d);
+    assert_eq!(all[&dec].free, before[&dec].free);
+    assert_eq!(all[&dec].saved, Some(m("1000")));
+    assert_eq!(all[&jan].carry, before[&dec].free - m("1000"));
+    assert_eq!(budget::savings_balance(&d), m("1000"));
+
+    // Later rule changes leave the closed month alone, after a round trip through the files.
+    d.save(dir.path()).unwrap();
+    let mut d = Data::load(dir.path()).unwrap();
+    d.fixed[0].amount = d.fixed[0].amount + m("500");
+    d.payslip[0].amount = Some(tirelire::data::Amount::Fixed(m("1")));
+    d.pays.clear();
+    let after = budget::all_totals(&d);
+    assert_eq!(after[&dec].free, before[&dec].free);
+    assert_eq!(after[&dec].total_in, before[&dec].total_in);
+
+    // Reopening brings the live figures and the full carry back.
+    budget::reopen(&mut d, dec);
+    let open = budget::all_totals(&d);
+    assert_eq!(open[&dec].saved, None);
+    assert_ne!(open[&dec].free, before[&dec].free);
+    assert_eq!(open[&jan].carry, open[&dec].free);
+    assert_eq!(budget::savings_balance(&d), Money::ZERO);
 }

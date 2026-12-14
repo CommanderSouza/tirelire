@@ -63,6 +63,8 @@ pub enum Submit {
     Fixed { card: String, index: Option<usize> },
     Settings,
     NewMonth,
+    Close { ym: Ym },
+    Saving,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +78,7 @@ pub enum Pending {
     DeleteVacation(usize),
     CreateMonth(Ym),
     CopyPayslip(Ym),
+    Reopen(Ym),
 }
 
 pub enum Overlay {
@@ -160,7 +163,7 @@ impl App {
                 out.insert(p, t);
             }
         };
-        for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv", "vacations.csv"] {
+        for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv", "vacations.csv", "savings.csv"] {
             add(self.dir.join(f));
         }
         if let Ok(rd) = std::fs::read_dir(self.dir.join(crate::data::MONTHS_DIR)) {
@@ -474,6 +477,8 @@ impl App {
             KeyCode::Char('[') => self.step_month(-1),
             KeyCode::Char(']') => self.step_month(1),
             KeyCode::Char('t') => self.this_month(),
+            KeyCode::Char('l') => self.close_or_reopen(),
+            KeyCode::Char('S') => self.saving_form(),
             KeyCode::Char('/') => {
                 self.filtering = true;
                 self.filter = Some(String::new());
@@ -508,10 +513,45 @@ impl App {
 
     fn month_only(&mut self, f: impl FnOnce(&mut App, Ym)) {
         match self.created_month() {
+            Some(ym) if self.locked(ym) => {}
             Some(ym) => f(self, ym),
             None if self.tab == Tab::Month => self.ask_create(self.month),
             None => {}
         }
+    }
+
+    /// A closed month is read-only: say so and return true.
+    fn locked(&mut self, ym: Ym) -> bool {
+        let closed = budget::is_closed(&self.data, ym);
+        if closed {
+            self.notify(format!("{} is closed; l on the Month tab reopens it", ym.long()), Tone::Info);
+        }
+        closed
+    }
+
+    /// `l`: close the shown month (what goes to savings), or reopen it.
+    fn close_or_reopen(&mut self) {
+        let Some(ym) = self.created_month() else { return };
+        if budget::is_closed(&self.data, ym) {
+            self.overlay = Overlay::Confirm {
+                message: format!("Reopen {}? Its figures follow the rules again and its savings go back.", ym.long()),
+                action: Pending::Reopen(ym),
+            };
+            return;
+        }
+        let free = budget::all_totals(&self.data).remove(&ym).unwrap_or_default().free;
+        let fields = vec![Field::new("To savings", FieldKind::Money { optional: true }, String::new())];
+        self.open(format!("Close {} · FREE {free}; the rest carries over", ym.long()), fields, Submit::Close { ym });
+    }
+
+    /// `S`: put money into savings or take it out (a negative amount).
+    fn saving_form(&mut self) {
+        let fields = vec![
+            Field::new("Month", FieldKind::Month, Ym::today().to_string()),
+            Field::new("Amount", FieldKind::Money { optional: false }, String::new()),
+            Field::new("Note", FieldKind::Text, String::new()),
+        ];
+        self.open(format!("Savings {} · negative takes money out", budget::savings_balance(&self.data)), fields, Submit::Saving);
     }
 
     fn ask_create(&mut self, ym: Ym) {
@@ -640,6 +680,7 @@ impl App {
             Tab::Payslip if self.focus == 1 => self.bill_form(None),
             Tab::Payslip => self.vacation_form(None),
             Tab::Card(card) if self.focus == 0 => self.fixed_form(card, None),
+            Tab::Card(_) if self.locked(self.month) => {}
             Tab::Card(card) => self.spend_form(card, None),
             Tab::Month => self.month_only(|a, ym| a.entry_form(ym, None)),
         }
@@ -648,6 +689,9 @@ impl App {
     fn edit(&mut self) {
         if self.tab == Tab::Month && self.created_month().is_none() {
             return self.ask_create(self.month);
+        }
+        if self.tab == Tab::Month && self.locked(self.month) {
+            return;
         }
         let Some(t) = self.selected() else { return };
         match (self.tab.clone(), t) {
@@ -662,6 +706,7 @@ impl App {
             (_, Target::Bill(i)) => self.bill_form(Some(i)),
             (_, Target::Vacation(i)) => self.vacation_form(Some(i)),
             (Tab::Card(card), Target::Fixed(i)) => self.fixed_form(card, Some(i)),
+            (Tab::Card(_), Target::Spend(_)) if self.locked(self.month) => {}
             (Tab::Card(card), Target::Spend(i)) => self.spend_form(card, Some(i)),
             (Tab::Month, Target::Entry(i)) => {
                 let ym = self.month;
@@ -684,6 +729,9 @@ impl App {
 
     fn delete(&mut self) {
         let Some(t) = self.selected() else { return };
+        if matches!(t, Target::Entry(_) | Target::Spend(_)) && self.locked(self.month) {
+            return;
+        }
         let (message, action) = match (&self.tab, t) {
             (Tab::Month, Target::Entry(i)) | (Tab::Card(_), Target::Spend(i)) => (
                 format!("Delete {:?}?", self.data.months[&self.month][i].name),
@@ -705,6 +753,10 @@ impl App {
                 format!("Delete card {c:?} with its fixed charges? Its spending stays in the months."),
                 Pending::DeleteCard(c.clone()),
             ),
+            Tab::Month if budget::is_closed(&self.data, self.month) => {
+                self.locked(self.month);
+                return;
+            }
             Tab::Month if self.data.months.contains_key(&self.month) => {
                 (format!("Delete {} and everything in it?", self.month.long()), Pending::DeleteMonth(self.month))
             }
@@ -747,6 +799,10 @@ impl App {
                 d.vacations.remove(i);
             }),
             Pending::CreateMonth(ym) => self.create_month(ym),
+            Pending::Reopen(ym) => {
+                self.change(|d| budget::reopen(d, ym));
+                self.notify(format!("{} is open again", ym.long()), Tone::Info);
+            }
             Pending::CopyPayslip(ym) => {
                 let rows = self.data.payslip.clone();
                 self.change(|d| {
@@ -775,6 +831,9 @@ impl App {
     fn toggle(&mut self) {
         let Some(t) = self.selected() else { return };
         let Some(ym) = self.created_month() else { return };
+        if self.locked(ym) {
+            return;
+        }
         let marker = |kind: EntryKind, name: String| {
             move |d: &mut Data| {
                 let es = d.months.get_mut(&ym).expect("month exists");
@@ -1100,6 +1159,26 @@ impl App {
                 self.change(|d| d.settings.dependants = n);
             }
             Submit::NewMonth => self.create_month(Ym::parse(f.get("Month")).expect("validated")),
+            Submit::Close { ym } => {
+                let free = budget::all_totals(&self.data).remove(&ym).unwrap_or_default().free;
+                let saved = money("To savings").unwrap_or_default();
+                if saved < Money::ZERO {
+                    return Err("To savings: not below zero".into());
+                }
+                if saved > free.max(Money::ZERO) {
+                    return Err(format!("To savings: at most the FREE ({})", free.max(Money::ZERO)));
+                }
+                self.change(|d| budget::close(d, ym, saved));
+                self.reset_selection();
+                self.notify(format!("{} closed: {saved} to savings, {} carries over", ym.long(), free - saved), Tone::Good);
+            }
+            Submit::Saving => {
+                let month = Ym::parse(f.get("Month")).expect("validated");
+                let amount = money("Amount").unwrap_or_default();
+                let note = text("Note");
+                self.change(|d| d.savings.push(crate::data::Saving { month, amount, note }));
+                self.notify(format!("Savings now {}", budget::savings_balance(&self.data)), Tone::Good);
+            }
         }
         self.clamp(self.focus);
         Ok(())

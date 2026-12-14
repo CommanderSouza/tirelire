@@ -27,6 +27,10 @@ sync tool can share them with other devices.
 - **One tab per credit card**: fixed charges (instalments shown as 3/10, subscriptions) that
   repeat into every month they cover, and the month's own spending. The card bill appears in
   the month as one line.
+- **Closing a month**: `l` asks how much of FREE goes to savings; the rest carries over. A
+  closed month keeps its figures (payroll, card bills, repayments) even when the payslip, the
+  tax tables or the cards change later, and stays read-only until reopened. `S` puts money
+  into savings or takes it out; Overview shows the balance.
 - **Repayments**: mark a card charge as owed by someone (whole or a share); their repayment
   is income in every month the charge covers.
 - **Overview**: a year ahead, month by month, with planned months, the running balance and
@@ -45,7 +49,7 @@ change and reloads when the files change on disk. The file format is in
 [docs/FORMAT.md](docs/FORMAT.md).
 
 Keys: `Tab` and `1`–`9` switch tabs, `a` adds, `Enter` edits, `d` deletes, `Space` marks paid,
-`n` creates a month, `b` adds a bonus, `v` a vacation, `C` a card, `[` `]` change month, `t` returns to the current month, `u` undoes, `?` lists the rest.
+`n` creates a month, `b` adds a bonus, `v` a vacation, `C` a card, `[` `]` change month, `t` returns to the current month, `l` closes a month, `S` adds to savings, `u` undoes, `?` lists the rest.
 
 ## Build
 

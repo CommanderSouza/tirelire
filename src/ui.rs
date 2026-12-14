@@ -124,7 +124,10 @@ fn draw_tab_bar(f: &mut Frame, app: &mut App, main: Rect) {
             let net = p.advance + p.end;
             Some(Line::from(vec![Span::styled(" Net ", muted()), Span::styled(format!("{net} "), good())]))
         }
-        Tab::Overview => None,
+        Tab::Overview => {
+            let s = budget::savings_balance(&app.data);
+            Some(Line::from(vec![Span::styled(" Savings ", muted()), Span::styled(format!("{s} "), signed(s))]))
+        }
     };
     let right_w = right.as_ref().map(|l| l.width() as u16).unwrap_or(0);
     let limit = max.saturating_sub(right_w + 1);
@@ -223,6 +226,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
     let pay = budget::month_pay(&app.data, ym);
     let lines_pay = budget::pay_lines(&app.data, ym, &pay);
     let repays = budget::repayments(&app.data, ym, &entries);
+    let nets = budget::bonus_nets(&app.data, ym);
     let targets = app.targets(0);
     let rows: Vec<Row> = targets
         .iter()
@@ -234,7 +238,8 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
             }
             Target::Entry(i) if entries[*i].kind == EntryKind::Bonus => {
                 let e = &entries[*i];
-                let net = pay.bonuses.iter().filter(|b| b.name == e.name && Some(b.gross) == e.amount).map(|b| b.net).next().unwrap_or_default();
+                let nth = entries[..*i].iter().filter(|x| x.kind == EntryKind::Bonus).count();
+                let net = nets.get(nth).copied().unwrap_or_default();
                 let name = format!("★ {} (gross {})", e.name, e.amount.unwrap_or_default().plain());
                 Row::new(vec![status(e.paid), Cell::from(name), day(Some(30)), amount_cell(net, Style::new())])
             }
@@ -260,7 +265,12 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
 
     let [list, side] = Layout::horizontal([Constraint::Min(30), Constraint::Length(38)]).areas(area);
     let widths = [Constraint::Length(1), Constraint::Min(12), Constraint::Length(3), Constraint::Length(12)];
-    let title = Line::from(vec![Span::styled(format!(" ≡ {} ", ym.long()), accent()), filter_span(app)]);
+    let mut title = vec![Span::styled(format!(" ≡ {} ", ym.long()), accent())];
+    if totals.saved.is_some() {
+        title.push(Span::styled("closed ", warn()));
+    }
+    title.push(filter_span(app));
+    let title = Line::from(title);
     draw_rows(f, app, list, 0, panel(title, true), None, rows, &widths);
 
     // Summary and details of the selected line.
@@ -279,6 +289,10 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
         kv("FREE", totals.free, signed(totals.free).add_modifier(Modifier::BOLD)),
         kv("Still to pay", totals.unpaid, warn()),
     ];
+    if let Some(saved) = totals.saved {
+        lines.push(kv("To savings", saved, good()));
+        lines.push(kv("Carries over", totals.left(), signed(totals.left())));
+    }
     if totals.maybe != Money::ZERO {
         lines.push(kv("Maybe", totals.maybe, muted()));
         let after = totals.free - totals.maybe;
@@ -549,7 +563,10 @@ fn draw_overview(f: &mut Frame, app: &mut App, area: Rect) {
             Row::new(vec![
                 Cell::from(""),
                 Cell::from(Span::styled(label, if r.ym == today { accent() } else { dim })),
-                Cell::from(Span::styled(if r.planned { "plan" } else { "" }, muted())),
+                Cell::from(Span::styled(
+                    if r.planned { "plan" } else if r.totals.saved.is_some() { "closed" } else { "" },
+                    muted(),
+                )),
                 amount_cell(income, dim),
                 amount_cell(r.totals.total_out, dim),
                 amount_cell(result, signed(result)),
@@ -573,7 +590,7 @@ fn draw_overview(f: &mut Frame, app: &mut App, area: Rect) {
     let widths = [
         Constraint::Length(0),
         Constraint::Length(11),
-        Constraint::Length(4),
+        Constraint::Length(6),
         Constraint::Length(12),
         Constraint::Length(12),
         Constraint::Length(12),
@@ -605,6 +622,7 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("Enter", "open", KeyCode::Enter));
             k.push(("n", "new month", KeyCode::Char('n')));
             k.push(("C", "new card", KeyCode::Char('C')));
+            k.push(("S", "savings", KeyCode::Char('S')));
         }
         Tab::Payslip => {
             k.push(("a", "add", KeyCode::Char('a')));
@@ -627,6 +645,11 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("[ ]", "month", KeyCode::Char(']')));
             k.push(("t", "today", KeyCode::Char('t')));
         }
+        Tab::Month if budget::is_closed(&app.data, app.month) => {
+            k.push(("l", "reopen", KeyCode::Char('l')));
+            k.push(("[ ]", "month", KeyCode::Char(']')));
+            k.push(("t", "today", KeyCode::Char('t')));
+        }
         Tab::Month => {
             k.push(("a", "add", KeyCode::Char('a')));
             k.push(("Space", "paid", KeyCode::Char(' ')));
@@ -634,6 +657,7 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("d", "delete", KeyCode::Char('d')));
             k.push(("b", "bonus", KeyCode::Char('b')));
             k.push(("v", "vacation", KeyCode::Char('v')));
+            k.push(("l", "close", KeyCode::Char('l')));
             k.push(("[ ]", "month", KeyCode::Char(']')));
             k.push(("t", "today", KeyCode::Char('t')));
         }
@@ -672,8 +696,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let groups: [(&str, &[(&str, &str)]); 4] = [
         ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ] / t", "previous / next month / current month"), ("/", "filter by name, Esc clears")]),
         ("Edit", &[("a", "add here"), ("Enter / e", "edit (Enter on a month in Overview opens it)"), ("d", "delete the line"), ("Space", "paid / received"), ("u", "undo the last change")]),
-        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("X", "delete the shown month, or the card")]),
-        ("Setup", &[("C", "new card"), ("s", "dependants (IRRF)"), ("q", "quit")]),
+        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("l", "close the month (FREE to savings) or reopen it"), ("X", "delete the shown month, or the card")]),
+        ("Setup", &[("C", "new card"), ("S", "savings: put money in or take it out"), ("s", "dependants (IRRF)"), ("q", "quit")]),
     ];
     let mut lines = Vec::new();
     for (g, items) in groups {

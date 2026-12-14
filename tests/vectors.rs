@@ -13,7 +13,7 @@ use tirelire::ym::Ym;
 const COLUMNS: &[&str] = &[
     "month", "planned", "carry", "pay", "income", "repayments", "in", "bills", "oneoffs", "cards", "out", "free",
     "maybe", "unpaid", "card_fixed", "ending", "salary_worked", "inss", "irrf", "advance", "end", "bonuses",
-    "receipts", "thirteenth", "lines", "card_bills", "repaid",
+    "receipts", "thirteenth", "lines", "card_bills", "repaid", "saved", "savings",
 ];
 
 fn expected(data: &Data) -> String {
@@ -58,7 +58,7 @@ fn expected(data: &Data) -> String {
             m(pay.irrf),
             m(pay.advance),
             m(pay.end),
-            pay.bonuses.iter().map(|b| format!("{}={}", b.name, m(b.net))).collect::<Vec<_>>().join("; "),
+            budget::bonus_nets(data, row.ym).iter().map(|n| m(*n)).collect::<Vec<_>>().join("; "),
             pay.receipts
                 .iter()
                 .map(|r| format!("{}/{}/{}/{}/{}/{}", m(r.gross), m(r.inss), m(r.irrf), m(r.abono), m(r.net), m(r.advance13)))
@@ -72,6 +72,8 @@ fn expected(data: &Data) -> String {
             lines.join("; "),
             bills.join("; "),
             repaid.join("; "),
+            t.saved.map(m).unwrap_or_default(),
+            m(budget::savings_balance(data)),
         ])
         .unwrap();
     }

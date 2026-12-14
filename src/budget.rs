@@ -36,8 +36,27 @@ pub struct PayLine {
     pub received: bool,
 }
 
+/// What a closed month saved: `Some` (maybe zero) when its `close` line exists.
+pub fn saved(entries: &[Entry]) -> Option<Money> {
+    entries.iter().find(|e| e.kind == EntryKind::Close).map(|e| e.amount.unwrap_or_default())
+}
+
+pub fn is_closed(data: &Data, ym: Ym) -> bool {
+    data.months.get(&ym).is_some_and(|es| saved(es).is_some())
+}
+
+/// The frozen lines of one sort (`payroll`, `bonus`, `cardbill`, `repay`, `carry`).
+fn frozen<'a>(entries: &'a [Entry], of: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
+    entries.iter().filter(move |e| e.kind == EntryKind::Frozen && e.of == of)
+}
+
 pub fn pay_lines(data: &Data, ym: Ym, pay: &MonthPay) -> Vec<PayLine> {
     let entries = data.months.get(&ym).map(Vec::as_slice).unwrap_or(&[]);
+    if saved(entries).is_some() {
+        return frozen(entries, "payroll")
+            .map(|e| PayLine { label: e.name.clone(), amount: e.amount.unwrap_or_default(), due: e.due, received: e.paid })
+            .collect();
+    }
     let received = |label: &str| entries.iter().any(|e| e.kind == EntryKind::Received && e.name == label && e.paid);
     let mut out = Vec::new();
     let mut push = |label: String, amount: Money, due: Option<u8>| {
@@ -100,21 +119,47 @@ pub struct Totals {
     pub maybe: Money,
     /// Still to pay this month: unpaid bills, one-offs and card bills.
     pub unpaid: Money,
+    /// Closed months: what went to savings.
+    pub saved: Option<Money>,
+}
+
+impl Totals {
+    /// What the next month's automatic carry takes: FREE less what was saved.
+    pub fn left(&self) -> Money {
+        self.free - self.saved.unwrap_or_default()
+    }
+}
+
+/// The net of each bonus line of month `ym`, in the order of its `bonus` lines.
+pub fn bonus_nets(data: &Data, ym: Ym) -> Vec<Money> {
+    let entries = data.months.get(&ym).map(Vec::as_slice).unwrap_or(&[]);
+    if saved(entries).is_some() {
+        return frozen(entries, "bonus").map(|e| e.amount.unwrap_or_default()).collect();
+    }
+    month_pay(data, ym).bonuses.iter().map(|b| b.net).collect()
 }
 
 /// Card bills for `ym`: each card's fixed charges that cover the month plus the month's own
-/// spending on it.
+/// spending on it. A closed month keeps the totals it had when it was closed.
 pub fn card_bills(data: &Data, ym: Ym, entries: &[Entry]) -> Vec<CardBill> {
+    let spending_of = |card: &str| -> Money {
+        entries.iter().filter(|e| e.kind == EntryKind::Spend && e.card == card).map(|e| e.amount.unwrap_or_default()).sum()
+    };
+    if saved(entries).is_some() {
+        return frozen(entries, "cardbill")
+            .map(|e| {
+                let total = e.amount.unwrap_or_default();
+                let spending = spending_of(&e.name);
+                CardBill { card: e.name.clone(), fixed: total - spending, spending, total, due: e.due, paid: e.paid }
+            })
+            .collect();
+    }
     data.cards
         .iter()
         .map(|c| {
             let fixed: Money =
                 data.fixed.iter().filter(|f| f.card == c.name && !f.prepaid && f.active(ym)).map(|f| f.amount).sum();
-            let spending: Money = entries
-                .iter()
-                .filter(|e| e.kind == EntryKind::Spend && e.card == c.name)
-                .map(|e| e.amount.unwrap_or_default())
-                .sum();
+            let spending = spending_of(&c.name);
             let paid = entries.iter().any(|e| e.kind == EntryKind::CardBill && e.name == c.name && e.paid);
             CardBill { card: c.name.clone(), fixed, spending, total: fixed + spending, due: c.due, paid }
         })
@@ -125,8 +170,24 @@ fn share_of(amount: Money, share: Option<f64>) -> Money {
     amount.times_round(share.unwrap_or(100.0) / 100.0)
 }
 
-/// What people owe back in `ym`, for card charges they made on his card.
+/// What people owe back in `ym`, for card charges they made on his card. A closed month keeps
+/// the amounts it had when it was closed.
 pub fn repayments(data: &Data, ym: Ym, entries: &[Entry]) -> Vec<Repayment> {
+    let live = live_repayments(data, ym, entries);
+    if saved(entries).is_none() {
+        return live;
+    }
+    frozen(entries, "repay")
+        .map(|e| Repayment {
+            person: e.name.clone(),
+            amount: e.amount.unwrap_or_default(),
+            received: e.paid,
+            items: live.iter().find(|r| r.person == e.name).map(|r| r.items.clone()).unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn live_repayments(data: &Data, ym: Ym, entries: &[Entry]) -> Vec<Repayment> {
     let mut by: BTreeMap<String, Vec<(String, Money)>> = BTreeMap::new();
     for f in data.fixed.iter().filter(|f| !f.owed_by.is_empty()) {
         if let Some(n) = f.instalment(ym) {
@@ -151,7 +212,7 @@ pub fn repayments(data: &Data, ym: Ym, entries: &[Entry]) -> Vec<Repayment> {
 }
 
 /// Totals for every created month, in order. A carry without an amount takes the previous
-/// month's FREE (0 for the first month).
+/// month's FREE, less what it saved when closed (0 for the first month).
 pub fn all_totals(data: &Data) -> BTreeMap<Ym, Totals> {
     let mut out = BTreeMap::new();
     let mut prev: Option<(Ym, Money)> = None;
@@ -161,14 +222,18 @@ pub fn all_totals(data: &Data) -> BTreeMap<Ym, Totals> {
             _ => Money::ZERO,
         };
         let t = totals(data, ym, entries, carried);
-        prev = Some((ym, t.free));
+        prev = Some((ym, t.left()));
         out.insert(ym, t);
     }
     out
 }
 
 pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals {
-    let pay = {
+    let saved = saved(entries);
+    let frozen_sum = |of: &str| -> Money { frozen(entries, of).map(|e| e.amount.unwrap_or_default()).sum() };
+    let pay = if saved.is_some() {
+        frozen_sum("payroll") + frozen_sum("bonus")
+    } else {
         let bonuses: Vec<(String, Money)> =
             entries.iter().filter(|e| e.kind == EntryKind::Bonus).map(|e| (e.name.clone(), e.amount.unwrap_or_default())).collect();
         payroll::month_pay(pay_rows(data, ym), data.settings.dependants, ym, &data.vacations, &bonuses).total()
@@ -179,11 +244,11 @@ pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals 
     let unpaid_of = |k: EntryKind| -> Money {
         entries.iter().filter(|e| e.kind == k && !e.paid).map(|e| e.amount.unwrap_or_default()).sum()
     };
-    let carry = entries
-        .iter()
-        .find(|e| e.kind == EntryKind::Carry)
-        .map(|e| e.amount.unwrap_or(carried))
-        .unwrap_or(Money::ZERO);
+    let carry = if saved.is_some() {
+        frozen_sum("carry")
+    } else {
+        entries.iter().find(|e| e.kind == EntryKind::Carry).map(|e| e.amount.unwrap_or(carried)).unwrap_or(Money::ZERO)
+    };
     let cards = card_bills(data, ym, entries);
     let card_total: Money = cards.iter().map(|c| c.total).sum();
     let card_unpaid: Money = cards.iter().filter(|c| !c.paid).map(|c| c.total).sum();
@@ -206,7 +271,55 @@ pub fn totals(data: &Data, ym: Ym, entries: &[Entry], carried: Money) -> Totals 
         free: total_in - total_out,
         maybe: sum(EntryKind::Maybe),
         unpaid: unpaid_of(EntryKind::Bill) + unpaid_of(EntryKind::OneOff) + card_unpaid,
+        saved,
     }
+}
+
+/// Close month `ym`: write down its computed lines (payroll, bonus nets, card bills,
+/// repayments, the carry) so later rule changes leave it alone, and put `saved` into savings.
+pub fn close(data: &mut Data, ym: Ym, saved: Money) {
+    if is_closed(data, ym) || !data.months.contains_key(&ym) {
+        return;
+    }
+    let t = all_totals(data).remove(&ym).unwrap_or_default();
+    let entries = data.months[&ym].clone();
+    let pay = month_pay(data, ym);
+    let line = |of: &str, name: &str, amount: Money, due: Option<u8>, paid: bool| {
+        let mut e = Entry::new(EntryKind::Frozen, name, Some(amount));
+        e.of = of.into();
+        e.due = due;
+        e.paid = paid;
+        e
+    };
+    let mut add = vec![line("carry", "Carried over", t.carry, None, false)];
+    for l in pay_lines(data, ym, &pay) {
+        add.push(line("payroll", &l.label, l.amount, l.due, l.received));
+    }
+    let bonus_paid: Vec<bool> = entries.iter().filter(|e| e.kind == EntryKind::Bonus).map(|e| e.paid).collect();
+    for (i, b) in pay.bonuses.iter().enumerate() {
+        add.push(line("bonus", &b.name, b.net, Some(30), bonus_paid.get(i).copied().unwrap_or(false)));
+    }
+    for c in card_bills(data, ym, &entries).into_iter().filter(|c| c.total != Money::ZERO) {
+        add.push(line("cardbill", &c.card, c.total, c.due, c.paid));
+    }
+    for r in repayments(data, ym, &entries) {
+        add.push(line("repay", &r.person, r.amount, None, r.received));
+    }
+    add.push(Entry::new(EntryKind::Close, "Closed", Some(saved)));
+    data.months.get_mut(&ym).expect("checked").extend(add);
+}
+
+/// Reopen a closed month: its figures follow the rules again and its savings go back.
+pub fn reopen(data: &mut Data, ym: Ym) {
+    if let Some(es) = data.months.get_mut(&ym) {
+        es.retain(|e| !matches!(e.kind, EntryKind::Close | EntryKind::Frozen));
+    }
+}
+
+/// Savings: what closed months saved plus the movements made by hand.
+pub fn savings_balance(data: &Data) -> Money {
+    let closes: Money = data.months.values().filter_map(|es| saved(es)).sum();
+    closes + data.savings.iter().map(|s| s.amount).sum::<Money>()
 }
 
 /// The entries a new month starts with: an automatic carry and the bill template. Amounts
@@ -238,7 +351,7 @@ pub struct OverviewRow {
 pub fn overview(data: &Data, from: Ym, count: usize) -> Vec<OverviewRow> {
     let created = all_totals(data);
     let mut out = Vec::with_capacity(count);
-    let mut prev_free: Option<Money> = created.get(&from.prev()).map(|t| t.free);
+    let mut prev_free: Option<Money> = created.get(&from.prev()).map(Totals::left);
     for i in 0..count as i64 {
         let ym = from.plus(i);
         let (planned, totals) = match (data.months.get(&ym), created.get(&ym)) {
@@ -248,7 +361,7 @@ pub fn overview(data: &Data, from: Ym, count: usize) -> Vec<OverviewRow> {
                 (true, totals(data, ym, &entries, prev_free.unwrap_or(Money::ZERO)))
             }
         };
-        prev_free = Some(totals.free);
+        prev_free = Some(totals.left());
         let card_fixed = data.fixed.iter().filter(|f| !f.prepaid && f.active(ym)).map(|f| f.amount).sum();
         let ending = data
             .fixed

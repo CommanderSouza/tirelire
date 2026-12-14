@@ -9,3 +9,15 @@ maybe,New phone,2500.00,,,,,,
 spend,Trip,1999.99,,,Card B,Bob,,
 cardbill,Card A,,,yes,,,,
 repay,Ann,,,yes,,,,
+frozen,Carried over,0.00,,,,,,carry
+frozen,Vacation pay (15 days from 14/07/2026),5025.53,12,,,,,payroll
+frozen,13º 1st part,4500.00,12,,,,,payroll
+frozen,Advance,1800.00,15,,,,,payroll
+frozen,Salary,2700.00,30,,,,,payroll
+frozen,Bonus,4154.56,30,,,,,bonus
+frozen,Prize,1038.65,30,,,,,bonus
+frozen,Card A,373.23,1,yes,,,,cardbill
+frozen,Card B,2499.99,,,,,,cardbill
+frozen,Ann,333.33,,yes,,,,repay
+frozen,Bob,2499.99,,,,,,repay
+close,Closed,500.00,,,,,,

@@ -201,10 +201,14 @@ pub enum EntryKind {
     Bonus,
     /// Marks a computed payroll line (Advance, Salary, Vacation pay, 13º) as received.
     Received,
+    /// The month is closed; the amount is what went to savings.
+    Close,
+    /// A computed line written down when the month was closed; `of` says which.
+    Frozen,
 }
 
 impl EntryKind {
-    pub const ALL: [EntryKind; 10] = [
+    pub const ALL: [EntryKind; 12] = [
         EntryKind::Carry,
         EntryKind::Income,
         EntryKind::Bill,
@@ -215,6 +219,8 @@ impl EntryKind {
         EntryKind::Repay,
         EntryKind::Bonus,
         EntryKind::Received,
+        EntryKind::Close,
+        EntryKind::Frozen,
     ];
 
     pub fn key(self) -> &'static str {
@@ -229,6 +235,8 @@ impl EntryKind {
             EntryKind::Repay => "repay",
             EntryKind::Bonus => "bonus",
             EntryKind::Received => "received",
+            EntryKind::Close => "close",
+            EntryKind::Frozen => "frozen",
         }
     }
 
@@ -247,6 +255,9 @@ pub struct Entry {
     pub card: String,
     pub owed_by: String,
     pub share: Option<f64>,
+    /// For a frozen line, what it froze (`payroll`, `bonus`, `cardbill`, `repay`, `carry`);
+    /// written in the `pay` column.
+    pub of: String,
 }
 
 impl Entry {
@@ -260,8 +271,18 @@ impl Entry {
             card: String::new(),
             owed_by: String::new(),
             share: None,
+            of: String::new(),
         }
     }
+}
+
+/// Money put into or taken out of savings by hand (closing a month saves through its `close`
+/// line instead).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saving {
+    pub month: Ym,
+    pub amount: Money,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -280,6 +301,7 @@ pub struct Data {
     pub months: BTreeMap<Ym, Vec<Entry>>,
     /// Each month's own copy of the payslip, taken when the month is created.
     pub pays: BTreeMap<Ym, Vec<PayRow>>,
+    pub savings: Vec<Saving>,
 }
 
 impl Default for Data {
@@ -300,6 +322,7 @@ impl Default for Data {
             vacations: Vec::new(),
             months: BTreeMap::new(),
             pays: BTreeMap::new(),
+            savings: Vec::new(),
         }
     }
 }
@@ -466,6 +489,21 @@ impl Data {
                 })
                 .collect::<Result<_>>()?;
         }
+        if let Some(t) = Table::read(&dir.join("savings.csv"))? {
+            data.savings = t
+                .rows
+                .iter()
+                .map(|r| {
+                    let month = Ym::parse(t.get(r, "month"))
+                        .with_context(|| format!("bad month {:?} in savings.csv", t.get(r, "month")))?;
+                    Ok(Saving {
+                        month,
+                        amount: opt_money(t.get(r, "amount"), "savings.csv")?.unwrap_or_default(),
+                        note: t.get(r, "note").to_string(),
+                    })
+                })
+                .collect::<Result<_>>()?;
+        }
         let mdir = dir.join(MONTHS_DIR);
         if mdir.is_dir() {
             for e in fs::read_dir(&mdir)? {
@@ -504,6 +542,7 @@ impl Data {
                             card: t.get(r, "card").to_string(),
                             owed_by: t.get(r, "owed_by").to_string(),
                             share: opt_pct(t.get(r, "share")),
+                            of: if kind == EntryKind::Frozen { t.get(r, "pay").to_string() } else { String::new() },
                         })
                     })
                     .collect::<Result<_>>()?;
@@ -579,6 +618,13 @@ impl Data {
                         .collect(),
                 ),
             ),
+            (
+                "savings.csv".into(),
+                write_csv(
+                    &["month", "amount", "note"],
+                    self.savings.iter().map(|s| vec![s.month.to_string(), s.amount.to_file(), s.note.clone()]).collect(),
+                ),
+            ),
         ];
         for (ym, entries) in &self.months {
             let pay_rows = self.pays.get(ym).into_iter().flatten().map(|p| {
@@ -605,7 +651,7 @@ impl Data {
                                 e.card.clone(),
                                 e.owed_by.clone(),
                                 pct_str(e.share),
-                                String::new(),
+                                e.of.clone(),
                             ]
                         }))
                         .collect(),

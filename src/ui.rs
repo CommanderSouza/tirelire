@@ -52,8 +52,14 @@ fn panel<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
         .title(title)
 }
 
+/// An amount with `R$` in a column of its own: the number is padded to a fixed width, so the
+/// currency signs line up above each other.
+fn amount_text(m: Money) -> String {
+    format!("R$ {:>11}", m.plain())
+}
+
 fn amount_cell<'a>(m: Money, style: Style) -> Cell<'a> {
-    Cell::from(Line::from(Span::styled(m.to_string(), style)).alignment(Alignment::Right))
+    Cell::from(Line::from(Span::styled(amount_text(m), style)).alignment(Alignment::Right))
 }
 
 fn right<'a>(text: String, style: Style) -> Cell<'a> {
@@ -375,7 +381,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
 
 fn kv(label: &str, m: Money, style: Style) -> Line<'static> {
     let label = label.to_string();
-    Line::from(vec![Span::styled(format!("{label:<17}"), if style == muted() { muted() } else { Style::new() }), Span::styled(format!("{:>18}", m.to_string()), style)])
+    Line::from(vec![Span::styled(format!("{label:<17}"), if style == muted() { muted() } else { Style::new() }), Span::styled(format!("{:>18}", amount_text(m)), style)])
 }
 
 fn filter_span(app: &App) -> Span<'static> {

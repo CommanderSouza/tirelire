@@ -1,5 +1,5 @@
 pkgname=tirelire
-pkgver=0.2.2
+pkgver=0.3.0
 pkgrel=3
 pkgdesc='A Noctalia terminal budget: payslip, months and credit cards on CSV files'
 arch=('x86_64')

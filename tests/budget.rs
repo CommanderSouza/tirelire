@@ -155,7 +155,7 @@ fn a_closed_month_keeps_its_figures_and_saves_part_of_free() {
     // Later rule changes leave the closed month alone, after a round trip through the files.
     d.save(dir.path()).unwrap();
     let mut d = Data::load(dir.path()).unwrap();
-    d.fixed[0].amount = d.fixed[0].amount + m("500");
+    d.fixed[0].amount += m("500");
     d.payslip[0].amount = Some(tirelire::data::Amount::Fixed(m("1")));
     d.pays.clear();
     let after = budget::all_totals(&d);

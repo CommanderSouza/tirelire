@@ -53,7 +53,7 @@ fn panel<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
 }
 
 fn amount_cell<'a>(m: Money, style: Style) -> Cell<'a> {
-    Cell::from(Line::from(Span::styled(m.plain(), style)).alignment(Alignment::Right))
+    Cell::from(Line::from(Span::styled(m.to_string(), style)).alignment(Alignment::Right))
 }
 
 fn right<'a>(text: String, style: Style) -> Cell<'a> {
@@ -240,7 +240,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
                 let e = &entries[*i];
                 let nth = entries[..*i].iter().filter(|x| x.kind == EntryKind::Bonus).count();
                 let net = nets.get(nth).copied().unwrap_or_default();
-                let name = format!("★ {} (gross {})", e.name, e.amount.unwrap_or_default().plain());
+                let name = format!("★ {} (gross {})", e.name, e.amount.unwrap_or_default());
                 Row::new(vec![status(e.paid), Cell::from(name), day(Some(30)), amount_cell(net, Style::new())])
             }
             Target::Entry(i) => {
@@ -264,7 +264,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
         .collect();
 
     let [list, side] = Layout::horizontal([Constraint::Min(30), Constraint::Length(38)]).areas(area);
-    let widths = [Constraint::Length(1), Constraint::Min(12), Constraint::Length(3), Constraint::Length(12)];
+    let widths = [Constraint::Length(1), Constraint::Min(12), Constraint::Length(3), Constraint::Length(15)];
     let mut title = vec![Span::styled(format!(" ≡ {} ", ym.long()), accent())];
     if totals.saved.is_some() {
         title.push(Span::styled("closed ", warn()));
@@ -375,7 +375,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
 
 fn kv(label: &str, m: Money, style: Style) -> Line<'static> {
     let label = label.to_string();
-    Line::from(vec![Span::styled(format!("{label:<17}"), if style == muted() { muted() } else { Style::new() }), Span::styled(format!("{:>18}", m.plain()), style)])
+    Line::from(vec![Span::styled(format!("{label:<17}"), if style == muted() { muted() } else { Style::new() }), Span::styled(format!("{:>18}", m.to_string()), style)])
 }
 
 fn filter_span(app: &App) -> Span<'static> {
@@ -415,7 +415,7 @@ fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(12), Constraint::Length(12), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(12), Constraint::Length(12), Constraint::Length(14)];
     let title = Line::from(vec![Span::styled(" ↻ Fixed charges ", if app.focus == 0 { accent() } else { muted() }), filter_span(app)]);
     draw_rows(f, app, left, 0, panel(title, app.focus == 0), None, fixed_rows, &widths);
 
@@ -435,9 +435,9 @@ fn draw_card(f: &mut Frame, app: &mut App, area: Rect, card: &str) {
     let spent = bill.as_ref().map(|b| b.spending).unwrap_or_default();
     let title = Line::from(vec![
         Span::styled(format!(" ≡ Spending · {} ", ym.long()), if app.focus == 1 { accent() } else { muted() }),
-        Span::styled(format!("{} ", spent.plain()), muted()),
+        Span::styled(format!("{spent} "), muted()),
     ]);
-    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(10), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(10), Constraint::Length(14)];
     draw_rows(f, app, right_area, 1, panel(title, app.focus == 1), None, spend_rows, &widths);
 }
 
@@ -480,7 +480,7 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(9), Constraint::Length(14), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(9), Constraint::Length(14), Constraint::Length(14)];
     let title = Line::from(vec![Span::styled(" ≡ Payslip model ", if app.focus == 0 { accent() } else { muted() }), filter_span(app)]);
     draw_rows(f, app, list, 0, panel(title, app.focus == 0), None, rows, &widths);
 
@@ -512,9 +512,9 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
     let total: Money = app.data.bills.iter().map(|b| b.amount).sum();
     let title = Line::from(vec![
         Span::styled(" ↻ Monthly bills ", if app.focus == 1 { accent() } else { muted() }),
-        Span::styled(format!("{} ", total.plain()), muted()),
+        Span::styled(format!("{total} "), muted()),
     ]);
-    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(3), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(10), Constraint::Length(3), Constraint::Length(14)];
     draw_rows(f, app, bills_area, 1, panel(title, app.focus == 1), None, bills, &widths);
 
     let vacs: Vec<Row> = app
@@ -543,7 +543,7 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let title = Span::styled(" ☀ Vacations ", if app.focus == 2 { accent() } else { muted() });
-    let widths = [Constraint::Length(0), Constraint::Min(23), Constraint::Length(4), Constraint::Length(12), Constraint::Length(11)];
+    let widths = [Constraint::Length(0), Constraint::Min(23), Constraint::Length(4), Constraint::Length(12), Constraint::Length(14)];
     draw_rows(f, app, vac_area, 2, panel(title, app.focus == 2), None, vacs, &widths);
 }
 
@@ -591,11 +591,11 @@ fn draw_overview(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(0),
         Constraint::Length(11),
         Constraint::Length(6),
-        Constraint::Length(12),
-        Constraint::Length(12),
-        Constraint::Length(12),
-        Constraint::Length(12),
-        Constraint::Length(11),
+        Constraint::Length(15),
+        Constraint::Length(15),
+        Constraint::Length(15),
+        Constraint::Length(15),
+        Constraint::Length(14),
         Constraint::Min(10),
     ];
     draw_rows(f, app, area, 0, panel(Span::styled(" ◷ Months ", accent()), true), Some(header), rows, &widths);

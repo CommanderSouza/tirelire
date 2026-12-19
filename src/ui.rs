@@ -7,7 +7,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Click, Overlay, Tab, Target, Tone};
@@ -718,15 +718,41 @@ fn draw_help(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(panel(Span::styled(" ? Keys ", accent()), true)), r);
 }
 
+/// Break `text` into lines of at most `width` columns at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.width() + 1 + word.width() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 fn draw_confirm(f: &mut Frame, app: &mut App, area: Rect, message: &str) {
-    let r = centered(area, (message.width() as u16 + 6).max(30), 5);
+    let w = (message.width() as u16 + 4).clamp(30, 64);
+    let text = wrap(message, w.saturating_sub(4).max(1) as usize);
+    let r = centered(area, w, text.len() as u16 + 4);
     f.render_widget(Clear, r);
     let block = panel(Span::styled(" ⚠ Confirm ", warn()), true);
     let inner = block.inner(r);
     f.render_widget(block, r);
-    f.render_widget(Paragraph::new(message.to_string()).wrap(Wrap { trim: true }), Rect::new(inner.x + 1, inner.y, inner.width - 1, 1));
-    let yes = Rect::new(inner.x + 1, inner.y + 2, 5, 1);
-    let no = Rect::new(inner.x + 8, inner.y + 2, 4, 1);
+    if inner.width < 2 || inner.height < 1 {
+        return;
+    }
+    let body = Rect::new(inner.x + 1, inner.y, inner.width - 1, inner.height.saturating_sub(2).max(1));
+    f.render_widget(Paragraph::new(text.into_iter().map(Line::from).collect::<Vec<_>>()), body);
+    let y = inner.bottom() - 1;
+    let yes = Rect::new(inner.x + 1, y, 5, 1).intersection(inner);
+    let no = Rect::new(inner.x + 8, y, 4, 1).intersection(inner);
     f.render_widget(Line::from(vec![Span::styled("y", accent().add_modifier(Modifier::BOLD)), Span::styled(" yes", muted())]), yes);
     f.render_widget(Line::from(vec![Span::styled("n", accent().add_modifier(Modifier::BOLD)), Span::styled(" no", muted())]), no);
     app.clicks.push((yes, Click::Key(KeyCode::Char('y'))));
@@ -736,7 +762,7 @@ fn draw_confirm(f: &mut Frame, app: &mut App, area: Rect, message: &str) {
 fn draw_form(f: &mut Frame, app: &mut App, area: Rect) {
     let Overlay::Form(form) = &app.overlay else { return };
     let h = form.fields.len() as u16 * 2 + 5;
-    let r = centered(area, 64, h);
+    let r = centered(area, (form.title.width() as u16 + 6).max(64), h);
     f.render_widget(Clear, r);
     let block = panel(Span::styled(format!(" ✎ {} ", form.title), accent()), true);
     let inner = block.inner(r);

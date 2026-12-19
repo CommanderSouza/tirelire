@@ -1031,14 +1031,14 @@ impl App {
         let fields = vec![
             Field::new("First day", FieldKind::Date, v.as_ref().map(|v| v.start.to_string()).unwrap_or_default()),
             Field::new("Days", FieldKind::Count, v.as_ref().map(|v| v.days.to_string()).unwrap_or_else(|| "10".into())),
-            Field::new("Days sold", FieldKind::Count, v.as_ref().map(|v| v.sold.to_string()).unwrap_or_default()),
+            Field::new("Days sold", FieldKind::Number, v.as_ref().map(|v| v.sold.to_string()).unwrap_or_default()),
             Field::new("13º 1st part", FieldKind::AmountOrPercent, v.as_ref().and_then(|v| v.advance13).map(amount_field).unwrap_or_default()),
         ];
         self.open(if index.is_some() { "Edit vacation" } else { "New vacation (13º 1st part: 50%, an amount, or empty)" }, fields, Submit::Vacation { index });
     }
 
     fn settings_form(&mut self) {
-        let fields = vec![Field::new("Dependants", FieldKind::Count, self.data.settings.dependants.to_string())];
+        let fields = vec![Field::new("Dependants", FieldKind::Number, self.data.settings.dependants.to_string())];
         self.open("Settings", fields, Submit::Settings);
     }
 
@@ -1221,6 +1221,12 @@ impl App {
                     sold,
                     advance13: Amount::parse(f.get("13º 1st part")),
                 };
+                let clash = self.data.vacations.iter().enumerate().find(|(i, o)| {
+                    Some(*i) != index && v.start <= o.end() && o.start <= v.end()
+                });
+                if let Some((_, o)) = clash {
+                    return Err(format!("First day: overlaps the vacation from {} to {}", o.start.short(), o.end().short()));
+                }
                 if self.change(|d| {
                     match index {
                         Some(i) => d.vacations[i] = v,

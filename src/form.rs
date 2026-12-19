@@ -11,8 +11,10 @@ pub enum FieldKind {
     Money { optional: bool },
     /// A day of the month, optional.
     Day,
-    /// A whole number, optional.
+    /// A count above zero, optional.
     Count,
+    /// A whole number, zero included, optional.
+    Number,
     /// A percentage, optional.
     Percent,
     /// `YYYY-MM`.
@@ -61,6 +63,7 @@ impl Field {
             }
             FieldKind::Day => !v.is_empty() && !v.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d)),
             FieldKind::Count => !v.is_empty() && !v.parse::<u32>().is_ok_and(|n| n > 0),
+            FieldKind::Number => !v.is_empty() && v.parse::<u32>().is_err(),
             FieldKind::Percent => {
                 !v.is_empty() && !v.trim_end_matches('%').replace(',', ".").parse::<f64>().is_ok_and(|p| (0.0..=100.0).contains(&p))
             }
@@ -78,6 +81,7 @@ impl Field {
             FieldKind::Money { optional: false } => "amount",
             FieldKind::Day => "day 1-31, or empty",
             FieldKind::Count => "number, or empty",
+            FieldKind::Number => "number (0 or more)",
             FieldKind::Percent => "percent, empty = 100",
             FieldKind::Month => "YYYY-MM",
             FieldKind::Date => "YYYY-MM-DD",

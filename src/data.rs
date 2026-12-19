@@ -73,7 +73,7 @@ impl Amount {
     pub fn parse(s: &str) -> Option<Amount> {
         let t = s.trim();
         if let Some(p) = t.strip_suffix('%') {
-            return p.trim().replace(',', ".").parse().ok().map(Amount::Percent);
+            return p.trim().replace(',', ".").parse::<f64>().ok().filter(|p| p.is_finite()).map(Amount::Percent);
         }
         Money::parse(t).map(Amount::Fixed)
     }
@@ -374,7 +374,7 @@ fn opt_day(s: &str) -> Option<u8> {
 }
 
 fn opt_pct(s: &str) -> Option<f64> {
-    s.trim_end_matches('%').replace(',', ".").parse().ok()
+    s.trim_end_matches('%').replace(',', ".").parse::<f64>().ok().filter(|p| p.is_finite())
 }
 
 fn yes(s: &str) -> bool {

@@ -36,6 +36,8 @@ sync tool can share them with other devices.
 - **Overview**: a year ahead, month by month, with planned months, the running balance and
   which instalment plans end when.
 - Mouse support, `/` to filter, undo, and `?` for the keys.
+- **Tax tables**: INSS changes every January. Until a year's tables are in, Tirelire uses the
+  last year's and says so on the Payslip tab and in that year's months.
 
 ## Use
 
@@ -44,12 +46,46 @@ tirelire [--data DIR]
 ```
 
 The data folder is `--data DIR`, else `$TIRELIRE_DATA`, else the `data = DIR` line of
-`~/.config/tirelire/tirelire.conf`, else `~/.local/share/tirelire`. Tirelire saves after every
-change and reloads when the files change on disk. The file format is in
+`~/.config/tirelire/tirelire.conf`, else `~/.local/share/tirelire`. The file format is in
 [docs/FORMAT.md](docs/FORMAT.md).
 
-Keys: `Tab` and `1`–`9` switch tabs, `a` adds, `Enter` edits, `d` deletes, `Space` marks paid,
-`n` creates a month, `b` adds a bonus, `v` a vacation, `C` a card, `[` `]` change month, `t` returns to the current month, `l` closes a month, `S` adds to savings, `u` undoes, `?` lists the rest.
+Tirelire saves after every change and reloads when the files change on disk. When another program (the sync tool, the phone app) changed
+the files since Tirelire read them, it reads them again instead of writing over them, and says
+so; while the folder cannot be read, changes wait.
+
+## Keys
+
+The same keys everywhere; `?` shows them inside.
+
+| Key | Does |
+|---|---|
+| `Tab` / `Shift-Tab`, `1`–`9` | switch tabs |
+| `↑` `↓` / `j` `k`, `PgUp` `PgDn` `Home` `End` | move in a list |
+| `←` `→` | switch panel |
+| `[` `]` / `t` | month before / after / the current month |
+| `/` | filter by name (`Enter` keeps it, `Esc` clears) |
+| `a` | add here |
+| `Enter` / `e` | edit (in Overview, open the month) |
+| `d` / `Delete` | delete the line |
+| `Space` | mark paid / received |
+| `u` | undo the last change |
+| `n` | new month from the payslip and the bill template |
+| `c` | set the carried-over amount |
+| `b` | add a bonus at its full value |
+| `v` | add a vacation (1 to 3 parts) |
+| `p` | use the current payslip in the shown month |
+| `l` | close the month (part of FREE to savings) or reopen it |
+| `X` | delete the shown month, or the card of the tab |
+| `C` | new card |
+| `E` | edit the card of the tab (name, due day) |
+| `S` | put money into savings or take it out |
+| `s` | dependants (IRRF) |
+| `?` / `F1` | the keys |
+| `q` / `Ctrl-C` | quit |
+
+In a form: `↑` `↓` `Tab` `Shift-Tab` move between fields, `←` `→` `Space` change a choice,
+`Backspace` deletes, `Ctrl-U` clears the field, `Enter` saves and `Esc` cancels. A question
+takes `y` / `Enter` or `n` / `Esc`.
 
 ## Build
 

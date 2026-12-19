@@ -707,24 +707,92 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let groups: [(&str, &[(&str, &str)]); 4] = [
-        ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ] / t", "previous / next month / current month"), ("/", "filter by name, Esc clears")]),
-        ("Edit", &[("a", "add here"), ("Enter / e", "edit (Enter on a month in Overview opens it)"), ("d", "delete the line"), ("Space", "paid / received"), ("u", "undo the last change")]),
-        ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("l", "close the month (FREE to savings) or reopen it"), ("X", "delete the shown month, or the card")]),
-        ("Setup", &[("C", "new card"), ("E", "edit the card of the tab (name, due day)"), ("S", "savings: put money in or take it out"), ("s", "dependants (IRRF)"), ("q", "quit")]),
-    ];
+type HelpGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
+const HELP_LEFT: [HelpGroup; 3] = [
+    ("Move", &[
+        ("Tab / Shift-Tab, 1-9", "tabs"),
+        ("↑ ↓ / j k", "rows"),
+        ("PgUp PgDn Home End", "jump"),
+        ("← →", "switch panel"),
+        ("[ ] / t", "month before / after / current"),
+        ("/", "filter by name (Esc clears)"),
+    ]),
+    ("Edit", &[
+        ("a", "add here"),
+        ("Enter / e", "edit; in Overview, open the month"),
+        ("d / Delete", "delete the line"),
+        ("Space", "paid / received"),
+        ("u", "undo the last change"),
+    ]),
+    ("Forms and questions", &[
+        ("↑ ↓ Tab Shift-Tab", "fields"),
+        ("← → Space", "change a choice"),
+        ("Backspace / Ctrl-U", "delete / clear the field"),
+        ("Enter / Esc", "save / cancel"),
+        ("y / n", "answer a question"),
+    ]),
+];
+
+const HELP_RIGHT: [HelpGroup; 2] = [
+    ("Months", &[
+        ("n", "new month from payslip and template"),
+        ("c", "set the carried-over amount"),
+        ("b", "add a bonus at its full value"),
+        ("v", "add a vacation (1 to 3 parts)"),
+        ("p", "use the current payslip here"),
+        ("l", "close (FREE to savings) or reopen"),
+        ("X", "delete the shown month or card"),
+    ]),
+    ("Setup", &[
+        ("C", "new card"),
+        ("E", "edit the tab's card (name, due day)"),
+        ("S", "savings: put money in or take out"),
+        ("s", "dependants (IRRF)"),
+        ("? / F1", "these keys"),
+        ("q / Ctrl-C", "quit"),
+    ]),
+];
+
+fn help_lines(groups: &[HelpGroup]) -> (Vec<Line<'static>>, u16) {
+    let key_w = groups.iter().flat_map(|(_, items)| items.iter()).map(|(k, _)| k.width()).max().unwrap_or(0) + 2;
     let mut lines = Vec::new();
+    let mut width = 0;
     for (g, items) in groups {
-        lines.push(Line::styled(g, accent().add_modifier(Modifier::BOLD)));
-        for (k, a) in items {
-            lines.push(Line::from(vec![Span::styled(format!("  {k:<24}"), warn()), Span::raw(*a)]));
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::styled(*g, accent().add_modifier(Modifier::BOLD)));
+        for (k, a) in *items {
+            width = width.max(2 + key_w + a.width());
+            lines.push(Line::from(vec![Span::styled(format!("  {k:<key_w$}"), warn()), Span::raw(*a)]));
         }
     }
-    lines.push(Line::styled("Any key closes", muted()));
-    let r = centered(area, 72, lines.len() as u16 + 2);
-    f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(lines).block(panel(Span::styled(" ? Keys ", accent()), true)), r);
+    (lines, width as u16)
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let (left, lw) = help_lines(&HELP_LEFT);
+    let (right, rw) = help_lines(&HELP_RIGHT);
+    let block = panel(Span::styled(" ? Keys · any key closes ", accent()), true);
+    // Side by side when the terminal is wide enough, else one after the other.
+    if area.width >= lw + rw + 7 {
+        let h = left.len().max(right.len()) as u16 + 2;
+        let r = centered(area, lw + rw + 7, h);
+        f.render_widget(Clear, r);
+        let inner = block.inner(r);
+        f.render_widget(block, r);
+        let [a, b] = Layout::horizontal([Constraint::Length(lw + 3), Constraint::Min(0)]).areas(inner);
+        f.render_widget(Paragraph::new(left), a);
+        f.render_widget(Paragraph::new(right), b);
+    } else {
+        let mut lines = left;
+        lines.push(Line::from(""));
+        lines.extend(right);
+        let r = centered(area, lw.max(rw) + 4, lines.len() as u16 + 2);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(lines).block(block), r);
+    }
 }
 
 /// Break `text` into lines of at most `width` columns at spaces.

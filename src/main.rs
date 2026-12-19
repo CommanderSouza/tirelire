@@ -69,10 +69,17 @@ fn main() -> Result<()> {
     let dir = data_dir(data);
     let mut app = App::new(dir.clone()).with_context(|| format!("loading {}", dir.display()))?;
 
-    let mut terminal = ratatui::init();
-    execute!(std::io::stdout(), EnableMouseCapture)?;
-    let result = run(&mut terminal, &mut app);
-    execute!(std::io::stdout(), DisableMouseCapture)?;
+    let mut terminal = ratatui::try_init().context("starting the terminal")?;
+    // ratatui's hook gives the terminal back on a panic; mouse reporting is ours to turn off.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
+    let result = execute!(std::io::stdout(), EnableMouseCapture)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| run(&mut terminal, &mut app));
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }

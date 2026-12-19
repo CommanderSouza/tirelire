@@ -16,7 +16,9 @@ both must follow this page. Change it together with both apps.
 - Percentages are plain numbers (`50`), meaning percent.
 - Write a file whole: to a temporary file, then rename it over the old one. Write only files
   whose contents changed, so the sync moves as little as possible.
-- Reload when a file changes on disk.
+- Reload when a file changes on disk. Before saving, check that no file changed since it was
+  read; if one did, read the folder again and drop the change rather than write over the other
+  app's. Do not save while the folder cannot be read.
 - Test vectors: `testdata/data` is a made-up folder in canonical form (written back, it does
   not change) and `testdata/expected.csv` holds what the terminal app computes from it. Both
   apps check them; after a deliberate rule change, regenerate them with

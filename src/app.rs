@@ -119,7 +119,11 @@ pub struct App {
     pub notice: Option<(String, Tone)>,
     pub clicks: Vec<(Rect, Click)>,
     pub quit: bool,
-    stamps: BTreeMap<PathBuf, SystemTime>,
+    /// What the files on disk looked like when last read or written (time and size).
+    stamps: BTreeMap<PathBuf, (SystemTime, u64)>,
+    /// Why the folder could not be read; changes wait until it can be read again, so the
+    /// unreadable files are never overwritten with older data.
+    blocked: Option<String>,
 }
 
 const UNDO_DEPTH: usize = 50;
@@ -148,6 +152,7 @@ impl App {
             clicks: Vec::new(),
             quit: false,
             stamps: BTreeMap::new(),
+            blocked: None,
         };
         app.stamps = app.scan();
         app.reset_selection();
@@ -156,11 +161,13 @@ impl App {
 
     // ------------------------------------------------------------------ files
 
-    fn scan(&self) -> BTreeMap<PathBuf, SystemTime> {
+    fn scan(&self) -> BTreeMap<PathBuf, (SystemTime, u64)> {
         let mut out = BTreeMap::new();
         let mut add = |p: PathBuf| {
-            if let Ok(t) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                out.insert(p, t);
+            if let Ok(m) = std::fs::metadata(&p)
+                && let Ok(t) = m.modified()
+            {
+                out.insert(p, (t, m.len()));
             }
         };
         for f in ["settings.csv", "payslip.csv", "bills.csv", "cards.csv", "fixed.csv", "vacations.csv", "savings.csv"] {
@@ -176,48 +183,92 @@ impl App {
         out
     }
 
-    /// Reload when another program (Navette, the phone app) changed the files.
+    /// Reload when another program (Navette, the phone app) changed the files. Waits while a
+    /// form or a question is open, since they point at rows of the data they were opened on.
     pub fn poll_files(&mut self) {
-        let now = self.scan();
-        if now == self.stamps {
+        if matches!(self.overlay, Overlay::Form(_) | Overlay::Confirm { .. }) {
             return;
         }
-        self.stamps = now;
+        if self.scan() != self.stamps {
+            self.reload();
+        }
+    }
+
+    /// Read the folder again. Returns false when it could not be read.
+    fn reload(&mut self) -> bool {
+        self.stamps = self.scan();
         match Data::load(&self.dir) {
             Ok(d) => {
+                let was_blocked = self.blocked.take().is_some();
                 if d != self.data {
                     self.data = d;
                     self.undo.clear();
                     self.fix_tab();
                     self.notify("Reloaded: the files changed on disk", Tone::Info);
+                } else if was_blocked {
+                    self.notify("The files can be read again", Tone::Good);
                 }
+                true
             }
-            Err(e) => self.notify(format!("Could not reload: {e:#}"), Tone::Bad),
+            Err(e) => {
+                let msg = format!("Could not read the files ({e:#}); changes wait until they can be read");
+                self.blocked = Some(msg.clone());
+                self.notify(msg, Tone::Bad);
+                false
+            }
         }
     }
 
-    /// Apply a change: keep the old data for undo, then save.
-    fn change(&mut self, f: impl FnOnce(&mut Data)) {
+    /// Whether a change may be saved now. When the files changed on disk since they were
+    /// read, saving would overwrite the other program's change (or remove the months it
+    /// created), so the folder is read again instead and the change is dropped.
+    fn can_save(&mut self) -> bool {
+        if self.scan() != self.stamps {
+            if self.reload() {
+                self.notify("The files changed on disk, so that change was not made; they are reloaded, please do it again", Tone::Bad);
+            }
+            return false;
+        }
+        if let Some(msg) = self.blocked.clone() {
+            self.notify(msg, Tone::Bad);
+            return false;
+        }
+        true
+    }
+
+    /// Apply a change: keep the old data for undo, then save. Returns false when the change
+    /// was not made (see `can_save`).
+    fn change(&mut self, f: impl FnOnce(&mut Data)) -> bool {
+        if !self.can_save() {
+            return false;
+        }
         let before = self.data.clone();
         f(&mut self.data);
         if self.data == before {
-            return;
+            return true;
         }
         self.undo.push(before);
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
         }
         self.save();
+        true
     }
 
     fn save(&mut self) {
-        match self.data.save(&self.dir) {
-            Ok(_) => self.stamps = self.scan(),
-            Err(e) => self.notify(format!("Could not save: {e:#}"), Tone::Bad),
+        // The stamps follow the disk either way: after a failed save the next change writes
+        // every file that still differs.
+        let result = self.data.save(&self.dir);
+        self.stamps = self.scan();
+        if let Err(e) = result {
+            self.notify(format!("Could not save: {e:#}"), Tone::Bad);
         }
     }
 
     fn undo(&mut self) {
+        if !self.undo.is_empty() && !self.can_save() {
+            return;
+        }
         match self.undo.pop() {
             Some(d) => {
                 self.data = d;
@@ -767,26 +818,35 @@ impl App {
 
     fn confirmed(&mut self, p: Pending) {
         match p {
-            Pending::DeleteEntry { ym, index } => self.change(|d| {
-                if let Some(es) = d.months.get_mut(&ym) {
-                    es.remove(index);
-                }
-            }),
-            Pending::DeletePay(i) => self.change(|d| {
-                d.payslip.remove(i);
-            }),
-            Pending::DeleteBill(i) => self.change(|d| {
-                d.bills.remove(i);
-            }),
-            Pending::DeleteFixed(i) => self.change(|d| {
-                d.fixed.remove(i);
-            }),
-            Pending::DeleteCard(c) => {
+            Pending::DeleteEntry { ym, index } => {
                 self.change(|d| {
+                    if let Some(es) = d.months.get_mut(&ym) {
+                        es.remove(index);
+                    }
+                });
+            }
+            Pending::DeletePay(i) => {
+                self.change(|d| {
+                    d.payslip.remove(i);
+                });
+            }
+            Pending::DeleteBill(i) => {
+                self.change(|d| {
+                    d.bills.remove(i);
+                });
+            }
+            Pending::DeleteFixed(i) => {
+                self.change(|d| {
+                    d.fixed.remove(i);
+                });
+            }
+            Pending::DeleteCard(c) => {
+                if self.change(|d| {
                     d.cards.retain(|x| x.name != c);
                     d.fixed.retain(|x| x.card != c);
-                });
-                self.set_tab(Tab::Overview);
+                }) {
+                    self.set_tab(Tab::Overview);
+                }
             }
             Pending::DeleteMonth(ym) => {
                 self.change(|d| {
@@ -795,20 +855,24 @@ impl App {
                 });
                 self.reset_selection();
             }
-            Pending::DeleteVacation(i) => self.change(|d| {
-                d.vacations.remove(i);
-            }),
+            Pending::DeleteVacation(i) => {
+                self.change(|d| {
+                    d.vacations.remove(i);
+                });
+            }
             Pending::CreateMonth(ym) => self.create_month(ym),
             Pending::Reopen(ym) => {
-                self.change(|d| budget::reopen(d, ym));
-                self.notify(format!("{} is open again", ym.long()), Tone::Info);
+                if self.change(|d| budget::reopen(d, ym)) {
+                    self.notify(format!("{} is open again", ym.long()), Tone::Info);
+                }
             }
             Pending::CopyPayslip(ym) => {
                 let rows = self.data.payslip.clone();
-                self.change(|d| {
+                if self.change(|d| {
                     d.pays.insert(ym, rows);
-                });
-                self.notify(format!("{} now uses the current payslip", ym.long()), Tone::Good);
+                }) {
+                    self.notify(format!("{} now uses the current payslip", ym.long()), Tone::Good);
+                }
             }
         }
         self.clamp(self.focus);
@@ -820,10 +884,12 @@ impl App {
         }
         let entries = budget::new_month(&self.data, ym);
         let rows = self.data.payslip.clone();
-        self.change(|d| {
+        if !self.change(|d| {
             d.months.insert(ym, entries);
             d.pays.insert(ym, rows);
-        });
+        }) {
+            return;
+        }
         self.open_month(ym);
         self.notify(format!("Created {} from the payslip and the bill template", ym.long()), Tone::Good);
     }
@@ -848,15 +914,23 @@ impl App {
             }
         };
         match t {
-            Target::Entry(i) => self.change(|d| {
-                let e = &mut d.months.get_mut(&ym).expect("month exists")[i];
-                if e.kind != EntryKind::Carry {
-                    e.paid = !e.paid;
-                }
-            }),
-            Target::CardBill(c) => self.change(marker(EntryKind::CardBill, c)),
-            Target::Repay(p) => self.change(marker(EntryKind::Repay, p)),
-            Target::Payroll(l) => self.change(marker(EntryKind::Received, l)),
+            Target::Entry(i) => {
+                self.change(|d| {
+                    let e = &mut d.months.get_mut(&ym).expect("month exists")[i];
+                    if e.kind != EntryKind::Carry {
+                        e.paid = !e.paid;
+                    }
+                });
+            }
+            Target::CardBill(c) => {
+                self.change(marker(EntryKind::CardBill, c));
+            }
+            Target::Repay(p) => {
+                self.change(marker(EntryKind::Repay, p));
+            }
+            Target::Payroll(l) => {
+                self.change(marker(EntryKind::Received, l));
+            }
             _ => {}
         }
     }
@@ -1007,7 +1081,7 @@ impl App {
                 let fresh = budget::new_month(&self.data, ym);
                 let created = !self.data.months.contains_key(&ym);
                 let rows = self.data.payslip.clone();
-                self.change(|d| {
+                let done = self.change(|d| {
                     d.pays.entry(ym).or_insert(rows);
                     let es = d.months.entry(ym).or_insert(fresh);
                     let e = match index {
@@ -1023,7 +1097,7 @@ impl App {
                     e.owed_by = text("Owed by");
                     e.share = pct("Share %");
                 });
-                if created {
+                if done && created {
                     self.notify(format!("Created {} for this spending", ym.long()), Tone::Good);
                 }
             }
@@ -1078,7 +1152,7 @@ impl App {
                 }
                 let due = day("Due day");
                 let old = name.clone();
-                self.change(|d| match &old {
+                let done = self.change(|d| match &old {
                     Some(old) => {
                         for c in d.cards.iter_mut().filter(|c| c.name == *old) {
                             c.name = new.clone();
@@ -1098,9 +1172,11 @@ impl App {
                     }
                     None => d.cards.push(Card { name: new.clone(), due }),
                 });
-                self.tab = Tab::Card(new);
-                self.focus = 0;
-                self.reset_selection();
+                if done {
+                    self.tab = Tab::Card(new);
+                    self.focus = 0;
+                    self.reset_selection();
+                }
             }
             Submit::Carry { ym } => {
                 let amount = money("Amount");
@@ -1115,7 +1191,7 @@ impl App {
             Submit::Bonus { ym, index } => {
                 let name = if text("Name").is_empty() { "Bonus".to_string() } else { text("Name") };
                 let gross = money("Gross");
-                self.change(|d| {
+                let done = self.change(|d| {
                     let es = d.months.get_mut(&ym).expect("month exists");
                     match index {
                         Some(i) => {
@@ -1126,7 +1202,7 @@ impl App {
                     }
                 });
                 let pay = budget::month_pay(&self.data, ym);
-                if let Some(b) = pay.bonuses.iter().find(|b| Some(b.gross) == gross) {
+                if let Some(b) = pay.bonuses.iter().find(|b| Some(b.gross) == gross).filter(|_| done) {
                     self.notify(format!("{}: gross {}, net {} (IRRF {})", b.name, b.gross, b.net, b.gross - b.net), Tone::Good);
                 }
             }
@@ -1145,14 +1221,15 @@ impl App {
                     sold,
                     advance13: Amount::parse(f.get("13º 1st part")),
                 };
-                self.change(|d| {
+                if self.change(|d| {
                     match index {
                         Some(i) => d.vacations[i] = v,
                         None => d.vacations.push(v),
                     }
                     d.vacations.sort_by_key(|v| v.start);
-                });
-                self.notify("Vacation saved: its pay and the shorter salary show in the months it touches", Tone::Good);
+                }) {
+                        self.notify("Vacation saved: its pay and the shorter salary show in the months it touches", Tone::Good);
+                }
             }
             Submit::Settings => {
                 let n = f.get("Dependants").parse().unwrap_or(0);
@@ -1168,16 +1245,18 @@ impl App {
                 if saved > free.max(Money::ZERO) {
                     return Err(format!("To savings: at most the FREE ({})", free.max(Money::ZERO)));
                 }
-                self.change(|d| budget::close(d, ym, saved));
-                self.reset_selection();
-                self.notify(format!("{} closed: {saved} to savings, {} carries over", ym.long(), free - saved), Tone::Good);
+                if self.change(|d| budget::close(d, ym, saved)) {
+                    self.reset_selection();
+                    self.notify(format!("{} closed: {saved} to savings, {} carries over", ym.long(), free - saved), Tone::Good);
+                }
             }
             Submit::Saving => {
                 let month = Ym::parse(f.get("Month")).expect("validated");
                 let amount = money("Amount").unwrap_or_default();
                 let note = text("Note");
-                self.change(|d| d.savings.push(crate::data::Saving { month, amount, note }));
-                self.notify(format!("Savings now {}", budget::savings_balance(&self.data)), Tone::Good);
+                if self.change(|d| d.savings.push(crate::data::Saving { month, amount, note })) {
+                    self.notify(format!("Savings now {}", budget::savings_balance(&self.data)), Tone::Good);
+                }
             }
         }
         self.clamp(self.focus);

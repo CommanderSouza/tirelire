@@ -170,3 +170,23 @@ fn a_closed_month_keeps_its_figures_and_saves_part_of_free() {
     assert_eq!(open[&jan].carry, open[&dec].free);
     assert_eq!(budget::savings_balance(&d), Money::ZERO);
 }
+
+#[test]
+fn saving_leaves_no_temporary_files_and_ignores_odd_month_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = sample();
+    d.save(dir.path()).unwrap();
+    // A stray file whose name is not a canonical month is neither read nor removed.
+    std::fs::write(dir.path().join("months/2026-7.csv"), "kind,name,amount\nincome,Stray,1.00\n").unwrap();
+    let back = Data::load(dir.path()).unwrap();
+    assert_eq!(back, d);
+    back.save(dir.path()).unwrap();
+    assert!(dir.path().join("months/2026-7.csv").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .chain(std::fs::read_dir(dir.path().join("months")).unwrap())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}

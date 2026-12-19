@@ -98,7 +98,8 @@ Savings = Σ the `close` amounts of all months + Σ `amount` here.
 
 ### months/YYYY-MM.csv
 
-A month exists when its file exists. `kind,name,amount,due,paid,card,owed_by,share,pay`.
+A month exists when its file exists. Only exact `YYYY-MM.csv` names count; other files in
+`months/` are ignored. `kind,name,amount,due,paid,card,owed_by,share,pay`.
 
 | kind | meaning |
 |---|---|

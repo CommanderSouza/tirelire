@@ -337,13 +337,12 @@ struct Table {
 
 impl Table {
     fn read(path: &Path) -> Result<Option<Table>> {
-        if !path.exists() {
-            return Ok(None);
-        }
-        let mut r = csv::ReaderBuilder::new()
-            .flexible(true)
-            .from_path(path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let file = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let mut r = csv::ReaderBuilder::new().flexible(true).from_reader(file);
         let header = r.headers()?.iter().map(|h| h.trim().to_lowercase()).collect();
         let rows = r.records().collect::<std::result::Result<Vec<_>, _>>()
             .with_context(|| format!("reading {}", path.display()))?;
@@ -404,6 +403,37 @@ fn write_csv(header: &[&str], rows: Vec<Vec<String>>) -> String {
 }
 
 pub const MONTHS_DIR: &str = "months";
+
+/// The month a file in `months/` holds: only canonical names (`2026-07`), so a stray
+/// `2026-7.csv` is never read as a second copy of July.
+fn month_of(stem: &str) -> Option<Ym> {
+    Ym::parse(stem).filter(|ym| ym.to_string() == stem)
+}
+
+/// Replace `path` with `text` in one step: write a hidden temporary file next to it, flush it
+/// to the disk, then rename it over the old file, so a crash or a sync never sees half a file.
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)?;
+        // The rename itself is kept once the folder is flushed too.
+        if let Some(parent) = path.parent()
+            && let Ok(d) = fs::File::open(parent)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("writing {}", path.display()))
+}
 
 impl Data {
     pub fn load(dir: &Path) -> Result<Data> {
@@ -512,8 +542,9 @@ impl Data {
                 if path.extension().and_then(|s| s.to_str()) != Some("csv") {
                     continue;
                 }
-                let Some(ym) = Ym::parse(stem) else { continue };
-                let t = Table::read(&path)?.expect("listed file exists");
+                let Some(ym) = month_of(stem) else { continue };
+                // Gone between the listing and the read (a sync replacing it): skip it.
+                let Some(t) = Table::read(&path)? else { continue };
                 let what = format!("months/{stem}.csv");
                 let mut pay = Vec::new();
                 for r in t.rows.iter().filter(|r| t.get(r, "kind") == "pay") {
@@ -673,16 +704,14 @@ impl Data {
             if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
                 continue;
             }
-            let tmp = path.with_extension("csv.tmp");
-            fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-            fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+            write_atomic(&path, text)?;
             touched.push(path);
         }
         for e in fs::read_dir(dir.join(MONTHS_DIR))? {
             let path = e?.path();
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             if path.extension().and_then(|s| s.to_str()) == Some("csv")
-                && Ym::parse(stem).is_some_and(|ym| !self.months.contains_key(&ym))
+                && month_of(stem).is_some_and(|ym| !self.months.contains_key(&ym))
             {
                 fs::remove_file(&path)?;
                 touched.push(path);

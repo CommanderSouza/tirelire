@@ -13,6 +13,7 @@ categories = ["command-line-utilities"]
 [dependencies]
 anyhow = "1"
 csv = "1.4"
+libc = "0.2"
 ratatui = "0.30.2"
 unicode-width = "0.2"
 

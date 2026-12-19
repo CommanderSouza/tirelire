@@ -62,12 +62,18 @@ impl Ym {
         format!("{} {}", NAMES[self.month as usize - 1], self.year)
     }
 
-    /// The current month from the system clock (UTC is close enough for a month).
+    /// The current month in the local time zone (UTC when it cannot be read), so the last
+    /// evening of a month in Brazil is still that month.
     pub fn today() -> Ym {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
+        local_month(secs).unwrap_or_else(|| Ym::utc(secs))
+    }
+
+    /// The month of `secs` (seconds since 1970) in UTC.
+    fn utc(secs: i64) -> Ym {
         let days = secs.div_euclid(86_400);
         // Civil-from-days (Howard Hinnant's algorithm).
         let z = days + 719_468;
@@ -82,8 +88,47 @@ impl Ym {
     }
 }
 
+#[cfg(unix)]
+fn local_month(secs: i64) -> Option<Ym> {
+    let t = secs as libc::time_t;
+    // SAFETY: localtime_r only writes to the `tm` it is given; a zeroed `tm` is a valid value.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    let month = u32::try_from(tm.tm_mon + 1).ok().filter(|m| (1..=12).contains(m))?;
+    ok.then_some(Ym { year: tm.tm_year + 1900, month })
+}
+
+#[cfg(not(unix))]
+fn local_month(_secs: i64) -> Option<Ym> {
+    None
+}
+
 impl fmt::Display for Ym {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_months() {
+        assert_eq!(Ym::utc(0), Ym::new(1970, 1));
+        // 2026-12-31 23:59:59 UTC and a second later.
+        assert_eq!(Ym::utc(1_798_761_599), Ym::new(2026, 12));
+        assert_eq!(Ym::utc(1_798_761_600), Ym::new(2027, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_month_follows_tz() {
+        // 2027-01-01 01:00 UTC is still December 31 in São Paulo (UTC-3).
+        // SAFETY: the only test that changes TZ; the value is read right below.
+        unsafe { std::env::set_var("TZ", "America/Sao_Paulo") };
+        if std::path::Path::new("/usr/share/zoneinfo/America/Sao_Paulo").exists() {
+            assert_eq!(local_month(1_798_765_200), Some(Ym::new(2026, 12)));
+        }
     }
 }

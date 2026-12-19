@@ -71,6 +71,7 @@ Thanks to these open source projects:
 - [crossterm](https://github.com/crossterm-rs/crossterm) (MIT): terminal input and output.
 - [csv](https://github.com/BurntSushi/rust-csv) (MIT or Unlicense): reading and writing the data files.
 - [anyhow](https://github.com/dtolnay/anyhow) and [unicode-width](https://github.com/unicode-rs/unicode-width) (MIT or Apache-2.0): errors and text width.
+- [libc](https://github.com/rust-lang/libc) (MIT or Apache-2.0): the local time zone, for the current month.
 - [Yututui](https://github.com/Ochichan/Yututui) by Ochichan (MIT): the look shared by the
   Noctalia terminal apps (tabs on the border, panels, the key bar) comes from it, by way of
   Rossignol.

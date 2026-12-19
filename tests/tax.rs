@@ -69,3 +69,10 @@ fn money_parses_both_decimal_marks() {
     assert_eq!(Money(123_456).plain(), "1.234,56");
     assert_eq!(Money(-5).to_file(), "-0.05");
 }
+
+#[test]
+fn years_without_tables_are_known() {
+    use tirelire::tax::{LAST_TABLE_YEAR, tables_missing};
+    assert!(!tables_missing(Ym::new(LAST_TABLE_YEAR, 12)));
+    assert!(tables_missing(Ym::new(LAST_TABLE_YEAR + 1, 1)));
+}

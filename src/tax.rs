@@ -18,6 +18,15 @@ use crate::ym::Ym;
 
 pub const DEPENDANT: Money = Money(18_959);
 
+/// The last year whose INSS bands are in `inss_bands`. Later years use its tables until they
+/// are added, and the app says so.
+pub const LAST_TABLE_YEAR: i32 = 2026;
+
+/// Whether month `ym` is computed with tables of an earlier year.
+pub fn tables_missing(ym: Ym) -> bool {
+    ym.year > LAST_TABLE_YEAR
+}
+
 /// INSS bands: (upper limit, rate). Above the last limit nothing more is due.
 fn inss_bands(ym: Ym) -> [(Money, f64); 4] {
     match ym.year {

@@ -299,6 +299,9 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
         lines.push(kv("To savings", saved, good()));
         lines.push(kv("Carries over", totals.left(), signed(totals.left())));
     }
+    if totals.saved.is_none() && crate::tax::tables_missing(ym) {
+        lines.push(Line::styled(format!("Taxes use the {} tables", crate::tax::LAST_TABLE_YEAR), warn()));
+    }
     if totals.maybe != Money::ZERO {
         lines.push(kv("Maybe", totals.maybe, muted()));
         let after = totals.free - totals.maybe;
@@ -504,7 +507,12 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
         kv("13º 1st part", t13.first, muted()),
         kv("13º 2nd part", t13.second, muted()),
     ];
-    f.render_widget(Paragraph::new(lines).block(panel(Span::styled(format!(" ⓘ A normal month, {} tables ", ym.year), muted()), false)), summary);
+    let tables = if crate::tax::tables_missing(ym) {
+        Span::styled(format!(" ⓘ A normal month, {} tables (no {} tables yet) ", crate::tax::LAST_TABLE_YEAR, ym.year), warn())
+    } else {
+        Span::styled(format!(" ⓘ A normal month, {} tables ", ym.year), muted())
+    };
+    f.render_widget(Paragraph::new(lines).block(panel(tables, false)), summary);
 
     let bills: Vec<Row> = app
         .targets(1)

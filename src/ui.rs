@@ -645,6 +645,7 @@ fn keys_for(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             k.push(("←→", "panel", KeyCode::Right));
             k.push(("[ ]", "month", KeyCode::Char(']')));
             k.push(("t", "today", KeyCode::Char('t')));
+            k.push(("E", "edit card", KeyCode::Char('E')));
         }
         Tab::Month if !app.data.months.contains_key(&app.month) => {
             k.push(("Enter", "create", KeyCode::Enter));
@@ -703,7 +704,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("Move", &[("Tab / Shift-Tab, 1-9", "tabs"), ("↑ ↓ PgUp PgDn Home End", "rows"), ("← →", "switch panel"), ("[ ] / t", "previous / next month / current month"), ("/", "filter by name, Esc clears")]),
         ("Edit", &[("a", "add here"), ("Enter / e", "edit (Enter on a month in Overview opens it)"), ("d", "delete the line"), ("Space", "paid / received"), ("u", "undo the last change")]),
         ("Months", &[("n", "new month from the payslip and template"), ("c", "set the carried-over amount"), ("b", "add a bonus at its full value"), ("v", "add a vacation (1 to 3 parts)"), ("p", "use the current payslip in this month"), ("l", "close the month (FREE to savings) or reopen it"), ("X", "delete the shown month, or the card")]),
-        ("Setup", &[("C", "new card"), ("S", "savings: put money in or take it out"), ("s", "dependants (IRRF)"), ("q", "quit")]),
+        ("Setup", &[("C", "new card"), ("E", "edit the card of the tab (name, due day)"), ("S", "savings: put money in or take it out"), ("s", "dependants (IRRF)"), ("q", "quit")]),
     ];
     let mut lines = Vec::new();
     for (g, items) in groups {

@@ -91,3 +91,37 @@ fn percentages_must_be_numbers() {
     assert!(tirelire::data::Amount::parse("inf%").is_none());
     assert!(tirelire::data::Amount::parse("50%").is_some());
 }
+
+#[test]
+fn a_card_can_be_renamed_and_closed_months_follow() {
+    use tirelire::budget;
+    use tirelire::data::{Card, Entry, EntryKind};
+    use tirelire::money::Money;
+    use tirelire::ym::Ym;
+    let ym = Ym::new(2026, 3);
+    let mut d = Data::default();
+    d.cards.push(Card { name: "Blue".into(), due: Some(10) });
+    let mut spend = Entry::new(EntryKind::Spend, "Groceries", Some(Money(30_000)));
+    spend.card = "Blue".into();
+    d.months.insert(ym, vec![Entry::new(EntryKind::Carry, "Carried over", None), spend]);
+    budget::close(&mut d, ym, Money::ZERO);
+    let (dir, mut app) = app_with(d);
+    press(&mut app, KeyCode::Char('4')); // the Blue tab
+    press(&mut app, KeyCode::Char('E'));
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    typed(&mut app, "Nubank");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    typed(&mut app, "5");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay, Overlay::None), "{:?}", form_error(&app));
+    let back = Data::load(dir.path()).unwrap();
+    assert_eq!(back.cards, [Card { name: "Nubank".into(), due: Some(5) }]);
+    let entries = &back.months[&ym];
+    let bills = budget::card_bills(&back, ym, entries);
+    assert_eq!(bills.len(), 1);
+    assert_eq!((bills[0].card.as_str(), bills[0].spending, bills[0].fixed), ("Nubank", Money(30_000), Money::ZERO));
+}

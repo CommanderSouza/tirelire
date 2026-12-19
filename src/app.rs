@@ -553,6 +553,11 @@ impl App {
             KeyCode::Char('c') => self.month_only(|a, ym| a.carry_form(ym)),
             KeyCode::Char('s') => self.settings_form(),
             KeyCode::Char('X') => self.delete_tab(),
+            KeyCode::Char('E') => {
+                if let Tab::Card(card) = self.tab.clone() {
+                    self.card_form(Some(card));
+                }
+            }
             _ => {}
         }
     }
@@ -1165,7 +1170,9 @@ impl App {
                             if e.card == *old {
                                 e.card = new.clone();
                             }
-                            if e.kind == EntryKind::CardBill && e.name == *old {
+                            // The paid mark, and the bill a closed month wrote down.
+                            let bill = e.kind == EntryKind::CardBill || (e.kind == EntryKind::Frozen && e.of == "cardbill");
+                            if bill && e.name == *old {
                                 e.name = new.clone();
                             }
                         }

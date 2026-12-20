@@ -190,3 +190,41 @@ fn saving_leaves_no_temporary_files_and_ignores_odd_month_names() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+#[test]
+fn deleting_a_card_removes_its_open_months_and_explains_it() {
+    let mut d = sample();
+    // Freeze January 2027 so it keeps its figures.
+    let jan = Ym::new(2027, 1);
+    let mut spend = Entry::new(EntryKind::Spend, "Old", Some(m("40")));
+    spend.card = "Blue".into();
+    spend.owed_by = "Bruno".into();
+    d.months.get_mut(&jan).unwrap().push(spend);
+    budget::close(&mut d, jan, m("0"));
+    let closed_before = d.months[&jan].clone();
+    let dec = Ym::new(2026, 12);
+    let totals = budget::all_totals(&d);
+
+    let r = budget::card_removal(&d, "Blue");
+    assert_eq!(r.charges, 2);
+    assert_eq!(r.spend_lines, 2);
+    assert_eq!(r.instalments, 2); // Stove and Music in December
+    assert_eq!(r.bills, m("500")); // 100 + 20 + 300 + 80
+    // Ana's share of the Stove (50) and Bruno's Shoes (80) leave the open December.
+    assert_eq!(r.repayments, vec![("Ana".to_string(), m("50")), ("Bruno".to_string(), m("80"))]);
+    assert_eq!(r.closed, 1);
+    assert_eq!(r.closed_bills, totals[&jan].cards);
+    assert!(r.closed_repayments.iter().any(|(p, _)| p == "Bruno"));
+
+    // The outcome matches the explanation.
+    let before = totals[&dec].clone();
+    budget::remove_card(&mut d, "Blue");
+    let after = budget::all_totals(&d);
+    assert_eq!(before.cards - after[&dec].cards, r.bills);
+    assert_eq!(before.repayments - after[&dec].repayments, m("130"));
+    assert_eq!(after[&dec].cards, Money::ZERO);
+    assert!(d.months[&dec].iter().all(|e| e.card != "Blue"));
+    assert_eq!(d.months[&jan], closed_before);
+    assert_eq!(after[&jan].cards, totals[&jan].cards);
+    assert_eq!(after[&jan].repayments, totals[&jan].repayments);
+}

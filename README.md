@@ -75,7 +75,7 @@ The same keys everywhere; `?` shows them inside.
 | `v` | add a vacation (1 to 3 parts) |
 | `p` | use the current payslip in the shown month |
 | `l` | close the month (part of FREE to savings) or reopen it |
-| `X` | delete the shown month, or the card of the tab |
+| `X` | delete the shown month, or the card of the tab (a warning lists what goes; `y` confirms, Enter cancels) |
 | `C` | new card |
 | `E` | edit the card of the tab (name, due day) |
 | `S` | put money into savings or take it out |

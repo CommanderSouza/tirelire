@@ -815,8 +815,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 fn draw_confirm(f: &mut Frame, app: &mut App, area: Rect, message: &str) {
-    let w = (message.width() as u16 + 4).clamp(30, 64);
-    let text = wrap(message, w.saturating_sub(4).max(1) as usize);
+    let w = (message.split('\n').map(|l| l.width()).max().unwrap_or(0) as u16 + 4).clamp(30, 64);
+    let text: Vec<String> = message
+        .split('\n')
+        .flat_map(|l| if l.is_empty() { vec![String::new()] } else { wrap(l, w.saturating_sub(4).max(1) as usize) })
+        .collect();
     let r = centered(area, w, text.len() as u16 + 4);
     f.render_widget(Clear, r);
     let block = panel(Span::styled(" ⚠ Confirm ", warn()), true);

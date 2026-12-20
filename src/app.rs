@@ -81,6 +81,36 @@ pub enum Pending {
     Reopen(Ym),
 }
 
+impl Pending {
+    /// Deleting a card needs an explicit `y`: Enter cancels.
+    pub fn explicit(&self) -> bool {
+        matches!(self, Pending::DeleteCard(_))
+    }
+}
+
+/// The warning shown before a card is deleted, from what `budget::card_removal` computed.
+fn card_warning(card: &str, r: &budget::CardRemoval) -> String {
+    let people = |v: &[(String, Money)]| v.iter().map(|(p, m)| format!("{p} {m}")).collect::<Vec<_>>().join(", ");
+    let mut t = format!("Delete card {card:?}?\n\n");
+    t += &format!(
+        "Removed: {} fixed charge(s) (they stop in every month), and in the open months {} instalment(s) and {} spend line(s), {} of bills.\n",
+        r.charges, r.instalments, r.spend_lines, r.bills
+    );
+    if r.repayments.is_empty() {
+        t += "No repayment is lost.\n";
+    } else {
+        t += &format!("Repayments owed to you that disappear with them: {}.\n", people(&r.repayments));
+    }
+    if r.closed > 0 {
+        t += &format!("{} closed month(s) are not changed and keep {} of bills", r.closed, r.closed_bills);
+        if !r.closed_repayments.is_empty() {
+            t += &format!(" and the repayments {}", people(&r.closed_repayments));
+        }
+        t += ".\n";
+    }
+    t + "\ny deletes, n or Enter cancels."
+}
+
 pub enum Overlay {
     None,
     Form(Form<Submit>),
@@ -692,12 +722,17 @@ impl App {
             Overlay::None => {}
             Overlay::Help => self.overlay = Overlay::None,
             Overlay::Confirm { action, .. } => match k.code {
-                KeyCode::Char('y') | KeyCode::Enter => {
+                KeyCode::Char('y') => {
                     let a = action.clone();
                     self.overlay = Overlay::None;
                     self.confirmed(a);
                 }
-                KeyCode::Char('n') | KeyCode::Esc => self.overlay = Overlay::None,
+                KeyCode::Enter if !action.explicit() => {
+                    let a = action.clone();
+                    self.overlay = Overlay::None;
+                    self.confirmed(a);
+                }
+                KeyCode::Char('n') | KeyCode::Esc | KeyCode::Enter => self.overlay = Overlay::None,
                 _ => {}
             },
             Overlay::Form(form) => {
@@ -805,10 +840,7 @@ impl App {
     /// `X`: delete the card or month of the current tab.
     fn delete_tab(&mut self) {
         let (message, action) = match &self.tab {
-            Tab::Card(c) => (
-                format!("Delete card {c:?} with its fixed charges? Its spending stays in the months."),
-                Pending::DeleteCard(c.clone()),
-            ),
+            Tab::Card(c) => (card_warning(c, &budget::card_removal(&self.data, c)), Pending::DeleteCard(c.clone())),
             Tab::Month if budget::is_closed(&self.data, self.month) => {
                 self.locked(self.month);
                 return;
@@ -846,10 +878,7 @@ impl App {
                 });
             }
             Pending::DeleteCard(c) => {
-                if self.change(|d| {
-                    d.cards.retain(|x| x.name != c);
-                    d.fixed.retain(|x| x.card != c);
-                }) {
+                if self.change(|d| budget::remove_card(d, &c)) {
                     self.set_tab(Tab::Overview);
                 }
             }

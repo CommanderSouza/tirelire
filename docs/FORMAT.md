@@ -66,6 +66,13 @@ The monthly bill template, copied into each new month. `name,amount,due`.
 
 `name,due`. The name identifies the card everywhere else.
 
+Deleting a card removes, with the card: its `fixed.csv` rows, and in every open month its
+`spend` lines and its `cardbill` mark. Nothing of it is left to count in an open month: no
+bill and no repayment. Closed months are not changed (their `spend` lines stay and their
+`frozen` bills and repayments keep their figures). Apps must warn first, computing from the
+data what goes (fixed charges, instalments, spend lines, bill total, repayments per person) and
+what stays in closed months, with cancel as the default.
+
 ### fixed.csv
 
 Card charges that repeat. `card,name,amount,start,months,owed_by,share,prepaid`.

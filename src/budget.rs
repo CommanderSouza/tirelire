@@ -316,6 +316,84 @@ pub fn reopen(data: &mut Data, ym: Ym) {
     }
 }
 
+/// What deleting a card changes, computed from the data by doing it on a copy.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CardRemoval {
+    /// Fixed charges deleted (they also stop in future months).
+    pub charges: usize,
+    /// Open months that lose a card bill, with the instalments and spend lines in them.
+    pub instalments: usize,
+    pub spend_lines: usize,
+    /// The bill amounts that disappear from the open months, summed.
+    pub bills: Money,
+    /// Repayments that disappear from the open months, per person.
+    pub repayments: Vec<(String, Money)>,
+    /// Closed months that still show this card in their frozen figures.
+    pub closed: usize,
+    /// What those closed months keep: the card's bills, and repayments by spend lines of the card.
+    pub closed_bills: Money,
+    pub closed_repayments: Vec<(String, Money)>,
+}
+
+/// The consequences of deleting card `name`: see `remove_card`.
+pub fn card_removal(data: &Data, name: &str) -> CardRemoval {
+    let mut after = data.clone();
+    remove_card(&mut after, name);
+    let mut out = CardRemoval { charges: data.fixed.iter().filter(|f| f.card == name).count(), ..Default::default() };
+    let mut gone: BTreeMap<String, Money> = BTreeMap::new();
+    let mut kept: BTreeMap<String, Money> = BTreeMap::new();
+    for (&ym, entries) in &data.months {
+        let spend: Vec<&Entry> = entries.iter().filter(|e| e.kind == EntryKind::Spend && e.card == name).collect();
+        let before_rep = repayments(data, ym, entries);
+        if saved(entries).is_some() {
+            let bill = card_bills(data, ym, entries).into_iter().find(|c| c.card == name);
+            if bill.is_some() || !spend.is_empty() {
+                out.closed += 1;
+            }
+            out.closed_bills += bill.map(|c| c.total).unwrap_or_default();
+            // A closed month keeps its frozen repayments; only those from this card's lines are named.
+            for e in spend.iter().filter(|e| !e.owed_by.is_empty()) {
+                *kept.entry(e.owed_by.clone()).or_default() += share_of(e.amount.unwrap_or_default(), e.share);
+            }
+            for f in data.fixed.iter().filter(|f| f.card == name && !f.owed_by.is_empty()) {
+                if f.instalment(ym).is_some() {
+                    *kept.entry(f.owed_by.clone()).or_default() += share_of(f.amount, f.share);
+                }
+            }
+            continue;
+        }
+        let after_entries = &after.months[&ym];
+        let bill_of = |d: &Data, es: &[Entry]| card_bills(d, ym, es).into_iter().find(|c| c.card == name);
+        let bill = bill_of(data, entries);
+        out.bills += bill.as_ref().map(|c| c.total).unwrap_or_default();
+        out.instalments += data.fixed.iter().filter(|f| f.card == name && !f.prepaid && f.active(ym)).count();
+        out.spend_lines += spend.len();
+        let after_rep = repayments(&after, ym, after_entries);
+        for r in before_rep {
+            let left = after_rep.iter().find(|a| a.person == r.person).map(|a| a.amount).unwrap_or_default();
+            if r.amount != left {
+                *gone.entry(r.person).or_default() += r.amount - left;
+            }
+        }
+    }
+    out.repayments = gone.into_iter().collect();
+    out.closed_repayments = kept.into_iter().filter(|(_, m)| *m != Money::ZERO).collect();
+    out
+}
+
+/// Delete card `name` with everything of it in the open months: its fixed charges, its
+/// `spend` lines and its `cardbill` mark, so no bill and no repayment of it is left. Closed
+/// months are not changed (they keep their frozen figures and their lines).
+pub fn remove_card(data: &mut Data, name: &str) {
+    data.cards.retain(|c| c.name != name);
+    data.fixed.retain(|f| f.card != name);
+    for entries in data.months.values_mut() {
+        if saved(entries).is_none() {
+            entries.retain(|e| !(matches!(e.kind, EntryKind::Spend) && e.card == name || e.kind == EntryKind::CardBill && e.name == name));
+        }
+    }
+}
+
 /// Savings: what closed months saved plus the movements made by hand.
 pub fn savings_balance(data: &Data) -> Money {
     let closes: Money = data.months.values().filter_map(|es| saved(es)).sum();

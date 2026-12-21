@@ -300,7 +300,7 @@ fn draw_month(f: &mut Frame, app: &mut App, area: Rect, ym: Ym) {
         lines.push(kv("Carries over", totals.left(), signed(totals.left())));
     }
     if totals.saved.is_none() && crate::tax::tables_missing(ym) {
-        lines.push(Line::styled(format!("Taxes use the {} tables", crate::tax::LAST_TABLE_YEAR), warn()));
+        lines.push(Line::styled(format!("INSS uses the {} bands", crate::tax::LAST_TABLE_YEAR), warn()));
     }
     if totals.maybe != Money::ZERO {
         lines.push(kv("Maybe", totals.maybe, muted()));
@@ -508,7 +508,7 @@ fn draw_payslip(f: &mut Frame, app: &mut App, area: Rect) {
         kv("13º 2nd part", t13.second, muted()),
     ];
     let tables = if crate::tax::tables_missing(ym) {
-        Span::styled(format!(" ⓘ A normal month, {} tables (no {} tables yet) ", crate::tax::LAST_TABLE_YEAR, ym.year), warn())
+        Span::styled(format!(" ⓘ A normal month, {} INSS bands (no {} bands yet) ", crate::tax::LAST_TABLE_YEAR, ym.year), warn())
     } else {
         Span::styled(format!(" ⓘ A normal month, {} tables ", ym.year), muted())
     };

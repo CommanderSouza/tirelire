@@ -188,6 +188,8 @@ bonuses, a 13º slip).
   - From 2026 (Law 15.270/2025), on the monthly withholding: taxable ≤ 5000.00 pays no tax;
     taxable ≤ 7350.00 has the tax reduced by 978.62 − 0.133145 × taxable (rounded to the
     cent, not below zero, not above the tax).
+  - The IRRF table and the reduction have no yearly update; they change only by law. 2027
+    uses the same ones (no new law as of 2026-12-21). Only the INSS bands are added each year.
 - **Bonuses** (prêmios): no INSS; added to the month's taxable pay. Net = bonus − (IRRF with
   it − IRRF without it).
 - **13º**: 1st part = half the salary, no deductions, paid with a vacation that asks for it

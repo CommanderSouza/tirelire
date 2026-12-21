@@ -11,18 +11,21 @@
 //! - Bonuses ("prêmios") pay no INSS and are added to the month's taxable pay.
 //! - The 13º is taxed apart: INSS and IRRF on the 13º alone.
 //!
-//! Update the tables each January (INSS follows the minimum wage).
+//! Only INSS has yearly tables. Each January the first band follows the minimum wage (set by
+//! decree) and the others the INPC, in a Portaria Interministerial MPS/MF. The IRRF table and
+//! the 2026 reduction change only by a new law: as of 2026-12-21 none changes them for 2027
+//! (Receita Federal's monthly table, Laws 11.482/2007 and 15.270/2025).
 
 use crate::money::Money;
 use crate::ym::Ym;
 
 pub const DEPENDANT: Money = Money(18_959);
 
-/// The last year whose INSS bands are in `inss_bands`. Later years use its tables until they
-/// are added, and the app says so.
+/// The last year whose INSS bands are in `inss_bands`. Later years use its bands until they
+/// are added, and the app says so. IRRF needs no yearly table (see the module notes).
 pub const LAST_TABLE_YEAR: i32 = 2026;
 
-/// Whether month `ym` is computed with tables of an earlier year.
+/// Whether month `ym` is computed with INSS bands of an earlier year.
 pub fn tables_missing(ym: Ym) -> bool {
     ym.year > LAST_TABLE_YEAR
 }

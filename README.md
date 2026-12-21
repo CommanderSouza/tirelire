@@ -36,8 +36,10 @@ sync tool can share them with other devices.
 - **Overview**: a year ahead, month by month, with planned months, the running balance and
   which instalment plans end when.
 - Mouse support, `/` to filter, undo, and `?` for the keys.
-- **Tax tables**: INSS changes every January. Until a year's tables are in, Tirelire uses the
-  last year's and says so on the Payslip tab and in that year's months.
+- **Tax tables**: INSS bands change every January (the first band is the minimum wage, the
+  others follow inflation). Until a year's bands are in, Tirelire uses the last year's and
+  says so on the Payslip tab and in that year's months. The IRRF table and the 2026 reduction
+  change only by law, so 2027 keeps 2026's.
 
 ## Use
 

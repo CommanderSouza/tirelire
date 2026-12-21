@@ -76,3 +76,13 @@ fn years_without_tables_are_known() {
     assert!(!tables_missing(Ym::new(LAST_TABLE_YEAR, 12)));
     assert!(tables_missing(Ym::new(LAST_TABLE_YEAR + 1, 1)));
 }
+
+#[test]
+fn irrf_2027_follows_the_2026_law() {
+    // No new law changes the monthly IRRF table or the Law 15.270/2025 reduction for 2027.
+    use tirelire::tax::irrf;
+    for taxable in [Money(300_000), Money(520_000), Money(650_000), Money(900_000)] {
+        let inss = Money(40_000);
+        assert_eq!(irrf(taxable, inss, 1, Ym::new(2027, 1)), irrf(taxable, inss, 1, Ym::new(2026, 12)));
+    }
+}

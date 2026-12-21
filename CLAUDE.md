@@ -4,8 +4,8 @@ A Noctalia terminal budget in Rust + ratatui, with Rossignol's look (see the Noc
 guide). The data is a folder of CSV files shared with a future Android app: `docs/FORMAT.md`
 is the contract, and any change to the files or the arithmetic updates it in the same commit.
 
-- `src/money.rs` cents; `src/ym.rs` months; `src/tax.rs` INSS/IRRF/bonus/13º (update the
-  tables and `LAST_TABLE_YEAR` each January); `src/payroll.rs` a month's pay with vacations, bonuses and the 13º;
+- `src/money.rs` cents; `src/ym.rs` months; `src/tax.rs` INSS/IRRF/bonus/13º (add the year's INSS
+  bands and bump `LAST_TABLE_YEAR` each January; IRRF changes only by law); `src/payroll.rs` a month's pay with vacations, bonuses and the 13º;
   `src/date.rs` days; `src/data.rs` the CSV files; `src/budget.rs` payslip and month
   arithmetic; `src/app.rs` state and keys; `src/form.rs` the edit overlay; `src/ui.rs` drawing.
 - Test: `cargo clippy --all-targets` and `cargo test`. `tests/vectors.rs` checks `testdata/` (shared with
